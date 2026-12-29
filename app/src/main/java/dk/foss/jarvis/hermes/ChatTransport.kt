@@ -32,7 +32,7 @@ fun semanticChatError(error: Throwable): String {
             "Response stream ended before completion. Open the conversation to reconcile its latest server history."
         http?.isAuth == true -> "Authentication failed. Check the API key in Settings."
         http?.isSessionMissing == true || http?.rpcCode == "session_not_found" ->
-            "Remote session no longer exists (session_not_found). Start a new conversation from History to continue."
+            "Hermes couldn't restore the session. Your next request will start a new conversation."
         http?.code in 408..499 -> "Hermes rejected the request. Check the conversation and try again."
         http?.code in 500..599 -> "Hermes is temporarily unavailable. Try again later."
         error is java.util.concurrent.CancellationException -> ""

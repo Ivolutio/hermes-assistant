@@ -6,6 +6,23 @@ Android-tool tests. The assistant gesture opens a small, transient voice surface
 All app-owned interface text is English. User speech, Hermes responses and Android's
 own permission/clock screens retain their own content and system language.
 
+## Automatic session recovery
+
+The assistant starts a clean session when its configured server, profile path or
+API key changes. Previous local conversations are saved separately; their history
+and model overrides are not sent to another connection.
+
+If the server explicitly rejects a session as `session_not_found`, the app creates
+a replacement and resends the current request once. This works with HTTP errors,
+stream error frames and the non-streaming transport. A second rejection ends the
+attempt instead of creating a retry loop. Cancelling or starting another turn
+invalidates the old attempt's callbacks.
+
+After any response/tool activity, or on an ambiguous disconnect, the app does not
+automatically replay the request. This prevents a potentially executed timer or
+alarm from being repeated. Authentication failures still require a valid API key;
+session recovery cannot repair an unavailable server or invalid credentials.
+
 There is no Firebase, notification service, notification permission, push receiver
 or WorkManager dependency. The phone polls for tools only while a Hermes activity
 is **resumed**. Nothing runs as an always-on microphone or background tool executor.

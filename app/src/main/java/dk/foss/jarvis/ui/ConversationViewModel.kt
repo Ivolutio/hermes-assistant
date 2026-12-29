@@ -62,6 +62,8 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     private var streamDone = false
     private var turn = 0 // bumped each turn; stale async callbacks check this and bail
     private var retriedThisTurn = false
+    private var sessionRecovery = AssistantSessionRecovery()
+    private var sessionAttempt = 0
 
     // Speak a complete sentence that's been sitting in the buffer once the stream
     // goes quiet (e.g. the agent paused to run a tool), not only when more text arrives.
@@ -113,9 +115,29 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Typed requests share the same Hermes session and cancellation rules as speech. */
+    fun sendText(text: String) {
+        val message = text.trim()
+        if (message.isEmpty()) return
+        stopAll()
+        activeTurnJob = viewModelScope.launch {
+            if (!ensureReady()) return@launch
+            if (settings?.isConfigured != true) {
+                error.value = "Configure Hermes in Settings first."
+                return@launch
+            }
+            // A typed reply should not unexpectedly reopen the microphone.
+            continuous = false
+            beginTurn()
+            transcript.value = message
+            think(message)
+        }
+    }
+
     /** Start a fresh turn: invalidate in-flight callbacks and clear pipeline state. */
     private fun beginTurn() {
         turn++
+        sessionRecovery = AssistantSessionRecovery()
         main.removeCallbacks(idleFlush)
         main.removeCallbacks(stallIndicator)
         working.value = false
@@ -205,32 +227,43 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
         // Resolve continuity and transport at the repository/transport boundary.
         activeTurnJob?.cancel()
         activeTurnJob = viewModelScope.launch {
-            val plan = resolveContinuation(repo, client, s.baseUrl, s.apiKey)
-            if (turn != myTurn) return@launch
-            when (plan) {
-                is ContinuationPlan.Blocked -> {
-                    val message = when (plan.outcome) {
-                        is ConversationRepository.RebindOutcome.BlockedAuth -> "Authentication failed while verifying this session."
-                        is ConversationRepository.RebindOutcome.BlockedMissing -> "This session no longer exists (session_not_found)."
-                        is ConversationRepository.RebindOutcome.BlockedRetryable -> "Couldn't verify this session; try again."
-                        else -> return@launch
+            try {
+                prepareAssistantConversation(repo, originIdentity(s.baseUrl, s.apiKey))
+                if (turn != myTurn) return@launch
+                val plan = resolveContinuation(repo, client, s.baseUrl, s.apiKey)
+                if (turn != myTurn) return@launch
+                when (plan) {
+                    is ContinuationPlan.Blocked -> {
+                        val message = when (plan.outcome) {
+                            is ConversationRepository.RebindOutcome.BlockedAuth -> "Authentication failed while verifying this session."
+                            is ConversationRepository.RebindOutcome.BlockedMissing -> "This session no longer exists (session_not_found)."
+                            is ConversationRepository.RebindOutcome.BlockedRetryable -> "Couldn't verify this session; try again."
+                            else -> return@launch
+                        }
+                        onMain { if (turn == myTurn) { error.value = message; goIdle() } }
+                        return@launch
                     }
-                    onMain { if (turn == myTurn) { error.value = message; goIdle() } }
-                    return@launch
-                }
-                is ContinuationPlan.Send -> when (val d = plan.decision) {
-                is ChatTransportDecision.Blocked -> {
-                    onMain {
-                        if (turn != myTurn) return@onMain
-                        error.value = d.reason
-                        goIdle()
+                    is ContinuationPlan.Send -> when (val d = plan.decision) {
+                        is ChatTransportDecision.Blocked -> {
+                            onMain {
+                                if (turn != myTurn) return@onMain
+                                error.value = d.reason
+                                goIdle()
+                            }
+                            return@launch
+                        }
+                        is ChatTransportDecision.Sessions -> {
+                            repo.queueFirstTurn(userText)
+                            sendSessions(client, d.features, myTurn, s.baseUrl, s.apiKey)
+                        }
                     }
-                    return@launch
                 }
-                is ChatTransportDecision.Sessions -> {
-                    repo.queueFirstTurn(userText)
-                    sendSessions(client, d.features, myTurn, s.baseUrl, s.apiKey)
-                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (turn == myTurn) {
+                    error.value = "Couldn't connect to Hermes. Try again."
+                    goIdle()
                 }
             }
         }
@@ -255,6 +288,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             is SessionTurnStartOutcome.LockFailed -> {
+                if (recoverMissingSession(outcome.error, outcome.sessionId, userText, myTurn, client, features, baseUrl, apiKey)) return
                 onMain {
                     error.value = "Couldn't apply the selected model. Try again."
                     repo.persistAsync()
@@ -265,21 +299,67 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
             is SessionTurnStartOutcome.Started -> Unit
         }
         if (features.session_chat_streaming) {
-            startSessionStreaming(client, repo.sessionId!!, userText, myTurn)
+            startSessionStreaming(client, outcome.sessionId, userText, myTurn, features, baseUrl, apiKey)
         } else {
-            sendSessionTurnNonStreaming(client, repo.sessionId!!, userText, myTurn)
+            sendSessionTurnNonStreaming(client, outcome.sessionId, userText, myTurn, features, baseUrl, apiKey)
         }
     }
 
-    private fun startSessionStreaming(client: HermesClient, sid: String, userText: String, myTurn: Int) {
+    private fun recoverMissingSession(
+        failure: Throwable, sid: String, userText: String, myTurn: Int, client: HermesClient,
+        features: ServerFeatures, baseUrl: String, apiKey: String,
+    ): Boolean {
+        if (turn != myTurn || repo.sessionId != sid || !sessionRecovery.tryRecover(failure)) return false
+        val conversationId = repo.activeConversationId
+        val expectedOrigin = repo.origin
+        val currentOrigin = originIdentity(baseUrl, apiKey)
+        sessionAttempt++ // invalidate callbacks from the rejected attempt before cancelling it
+        source?.cancel(); source = null
+        hint.value = "Reconnecting Hermes session…"
+        activeTurnJob = viewModelScope.launch {
+            try {
+                val current = settingsStore.settings.first()
+                if (turn != myTurn) return@launch
+                if (originIdentity(current.baseUrl, current.apiKey) != currentOrigin) {
+                    error.value = "Connection changed. Send your request again."
+                    goIdle()
+                    return@launch
+                }
+                repo.restartAssistantSession(conversationId, sid, expectedOrigin, currentOrigin)
+                if (turn != myTurn) return@launch
+                repo.queueFirstTurn(userText)
+                sendSessions(client, features, myTurn, baseUrl, apiKey)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (turn == myTurn) {
+                    error.value = "Couldn't reconnect to Hermes. Try again."
+                    goIdle()
+                }
+            }
+        }
+        return true
+    }
+
+    private fun startSessionStreaming(
+        client: HermesClient, sid: String, userText: String, myTurn: Int,
+        features: ServerFeatures, baseUrl: String, apiKey: String,
+    ) {
+        val attempt = ++sessionAttempt
         source = client.streamSessionTurn(sid, userText, object : HermesClient.StreamCallbacks {
+            override fun onResponseActivity() = onMain {
+                if (turn == myTurn && sessionAttempt == attempt) sessionRecovery.responseStarted()
+            }
             override fun onDelta(textDelta: String) = onMain {
-                if (turn != myTurn) return@onMain
+                if (turn != myTurn || sessionAttempt != attempt) return@onMain
+                sessionRecovery.responseStarted()
+                hint.value = null
                 onTextDelta(textDelta)
             }
 
             override fun onFinalContent(text: String) = onMain {
-                if (turn != myTurn) return@onMain
+                if (turn != myTurn || sessionAttempt != attempt) return@onMain
+                sessionRecovery.responseStarted()
                 // Compare against the streamed display, not the number of received
                 // characters: the buffer may still contain an unspoken prefix.
                 val streamed = reply.value
@@ -298,12 +378,15 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             override fun onToolProgress(tool: String, label: String?, running: Boolean) = onMain {
-                if (turn != myTurn) return@onMain
+                if (turn != myTurn || sessionAttempt != attempt) return@onMain
+                sessionRecovery.responseStarted()
                 toolLabel.value = if (running) (label ?: tool) else null
             }
 
             override fun onComplete() = onMain {
-                if (turn != myTurn) return@onMain
+                if (turn != myTurn || sessionAttempt != attempt) return@onMain
+                sessionRecovery.responseStarted()
+                hint.value = null
                 main.removeCallbacks(idleFlush)
                 main.removeCallbacks(stallIndicator)
                 working.value = false
@@ -319,7 +402,8 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
             }
 
             override fun onError(streamError: Throwable) = onMain {
-                if (turn != myTurn) return@onMain
+                if (turn != myTurn || sessionAttempt != attempt) return@onMain
+                if (recoverMissingSession(streamError, sid, userText, myTurn, client, features, baseUrl, apiKey)) return@onMain
                 val hermesErr = streamError as? HermesHttpError
                 E2eLog.log("voice stream error=${streamError::class.simpleName}${hermesErr?.let { " code=${it.code}" } ?: ""}")
                 main.removeCallbacks(stallIndicator)
@@ -340,10 +424,16 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
         })
     }
 
-    private suspend fun sendSessionTurnNonStreaming(client: HermesClient, sid: String, userText: String, myTurn: Int) {
+    private suspend fun sendSessionTurnNonStreaming(
+        client: HermesClient, sid: String, userText: String, myTurn: Int,
+        features: ServerFeatures, baseUrl: String, apiKey: String,
+    ) {
         val result = client.sendSessionTurn(sid, userText)
         onMain {
             if (turn != myTurn) return@onMain
+            val failure = result.exceptionOrNull()
+            if (failure != null && recoverMissingSession(failure, sid, userText, myTurn, client, features, baseUrl, apiKey)) return@onMain
+            hint.value = null
             main.removeCallbacks(idleFlush)
             main.removeCallbacks(stallIndicator)
             working.value = false

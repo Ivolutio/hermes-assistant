@@ -57,6 +57,8 @@ class HermesClient(
 
     interface StreamCallbacks {
         fun onDelta(textDelta: String)
+        /** Any non-heartbeat response frame, even when its payload is newer than our parser. */
+        fun onResponseActivity() {}
         fun onSessionId(id: String) {}
 
         /** Emitted for each `hermes.tool.progress` frame; [running] is false once completed. */
@@ -221,6 +223,7 @@ class HermesClient(
             override fun onEvent(es: EventSource, id: String?, type: String?, data: String) {
                 if (finished.get()) return
                 E2eLog.log("sse event=${type ?: "null"}")
+                if (type !in setOf("error", "ping", "heartbeat", "keepalive")) cb.onResponseActivity()
                 when (type) {
                     "assistant.delta" -> {
                         val d = runCatching { HermesJson.decodeFromString(SessionSseData.serializer(), data).text }.getOrNull()

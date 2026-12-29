@@ -127,6 +127,25 @@ class ConversationRepository internal constructor(private val store: Conversatio
         store.saveActiveId(activeId)
     }
 
+    /** Archive a stale assistant binding, without carrying history across server/profile/key changes. */
+    suspend fun restartAssistantSession(
+        expectedConversationId: String,
+        expectedSessionId: String?,
+        expectedOrigin: String?,
+        currentOrigin: String,
+    ) = lifecycleMutex.withLock {
+        if (activeId != expectedConversationId || sessionId != expectedSessionId || origin != expectedOrigin) {
+            throw kotlinx.coroutines.CancellationException("Conversation changed during session recovery")
+        }
+        val intent = pendingIntent.takeIf { expectedOrigin == currentOrigin }
+        persistLocked()
+        startNew()
+        bindTransport(currentOrigin, ChatTransportKind.SESSIONS)
+        pendingIntent = intent
+        if (intent != null) store.savePendingModelIntent(activeId, intent.toStored())
+        persistLocked()
+    }
+
     suspend fun open(id: String) {
         lifecycleMutex.withLock {
             if (id != activeId) persistLocked()

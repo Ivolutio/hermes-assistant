@@ -1,4 +1,4 @@
-param([string]$Version = '0.4.1-android-assistant')
+param([string]$Version = '0.4.2-session-recovery')
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {

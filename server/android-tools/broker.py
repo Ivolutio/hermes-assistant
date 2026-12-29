@@ -206,3 +206,20 @@ class Broker:
                        (json.dumps({"status": "denied", "message": "Phone disconnected"}), device_id))
             db.execute("DELETE FROM devices WHERE id=?", (device_id,))
         return {"revoked": True}
+
+    def rpc(self, body):
+        """Shared wire operation for SDK routes and the profile-aware native ingress."""
+        if not isinstance(body, dict) or type(body.get("protocol_version")) is not int or body.get("protocol_version") != 1:
+            raise Refused("unsupported_protocol")
+        op = body.get("type")
+        if op == "device.register":
+            return self.register(body.get("label"))
+        if op == "device.poll":
+            return self.poll(body.get("device_id"), body.get("device_secret"), body.get("session_id", ""))
+        if op == "tool.claim":
+            return self.claim(body.get("device_id"), body.get("device_secret"), body.get("request_id"))
+        if op == "tool.result":
+            return self.result(body.get("device_id"), body.get("device_secret"), body.get("request_id"), body.get("result"))
+        if op == "device.revoke":
+            return self.revoke(body.get("device_id"), body.get("device_secret"))
+        raise Refused("unknown_operation")

@@ -1,4 +1,4 @@
-param([string]$Version = '0.4.0-android-tools')
+param([string]$Version = '0.4.1-android-assistant')
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {

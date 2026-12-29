@@ -36,6 +36,31 @@ They do not require a Hermes connection and do not simulate server tool calls.
 
 ## Install the Hermes plugin
 
+For the dedicated **Android Assistant** agent, also install
+`server/android-tools-ingress/` beside `android-tools/` in that profile's
+`plugins` directory. This small native platform adapter exposes the SDK broker
+through Hermes' existing profile-aware platform event endpoint. It creates no
+listener, background service or additional model tools.
+
+```sh
+hermes -p android-assistant plugins validate ~/.hermes/profiles/android-assistant/plugins/android-tools-ingress
+hermes -p android-assistant plugins enable android-tools-ingress
+hermes -p android-assistant config set platforms.android_tools.enabled true
+```
+
+The app first calls `POST /api/platforms/android_tools/events`, relative to the
+configured server URL (including `/p/android-assistant`). The adapter verifies
+only that agent's own `API_SERVER_KEY`. Use that profile's key in the app; the
+general profile key is not the Android Assistant key. A reverse proxy must pass
+the profile path and Authorization header. An unavailable endpoint (404/503)
+falls back to the original SDK route for older single-profile installations.
+Authentication or network failures are never retried through another route.
+
+Both transports use the SDK plugin's same profile-local SQLite mailbox. Keep the
+two plugin folders together. After a key rotation, reconnect just the
+`android_tools` adapter so it captures the new key. Agent identity, model settings
+and routines are documented in [the agent setup](../agents/android-assistant/README.md).
+
 The server package is `server/android-tools/`. It uses the official Hermes Python
 SDK (`hermes_sdk.Plugin`, `ToolCall` and `plugin.http_route`), not a new server or
 an OpenAI assistant-response parser. A Hermes installation with the Python SDK

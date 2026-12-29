@@ -45,11 +45,24 @@ class AndroidToolClient(private val baseUrl: String, private val apiKey: String)
     private suspend fun call(type: String, fields: JsonObject): JsonObject = withContext(Dispatchers.IO) {
         (if (Http.applicationContext != null) Http.gate() else Http.testingGate).validate(baseUrl)
         val body = buildJsonObject { put("protocol_version", 1); put("type", type); fields.forEach { (k, v) -> put(k, v) } }
-        val request = Request.Builder().url("${baseUrl.trimEnd('/')}/plugins/android-tools/rpc")
+        // Native ingress is profile-aware on deployed Hermes. Older single-profile
+        // installs can retain the original SDK route. Never retry auth/network failures.
+        try {
+            request("api/platforms/android_tools/events", body, allowUnavailable = true)
+        } catch (missing: MissingAndroidToolIngress) {
+            request("plugins/android-tools/rpc", body, allowUnavailable = false)
+        }
+    }
+
+    private class MissingAndroidToolIngress : IOException()
+
+    private fun request(path: String, body: JsonObject, allowUnavailable: Boolean): JsonObject {
+        val request = Request.Builder().url("${baseUrl.trimEnd('/')}/$path")
             .header("Authorization", "Bearer $apiKey")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        transport.newCall(request).execute().use { response ->
+        return transport.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
+                if (allowUnavailable && response.code in setOf(404, 503)) throw MissingAndroidToolIngress()
                 if (response.code == 404) throw AndroidToolRpcException("plugin_missing")
                 // Parse only our bounded error code; never display server HTML or credentials.
                 val error = runCatching { HermesJson.parseToJsonElement(response.body?.string().orEmpty()).jsonObject["error"]?.jsonPrimitive?.content }.getOrNull()
@@ -57,7 +70,8 @@ class AndroidToolClient(private val baseUrl: String, private val apiKey: String)
             }
             val envelope = HermesJson.parseToJsonElement(response.body?.string().orEmpty()).jsonObject
             if (envelope["protocol_version"]?.jsonPrimitive?.intOrNull != 1 || envelope["ok"]?.jsonPrimitive?.booleanOrNull != true) {
-                throw AndroidToolRpcException("invalid_response")
+                val code = (envelope["error"] as? JsonPrimitive)?.content
+                throw AndroidToolRpcException(code?.takeIf { it.matches(Regex("[a-z_]{1,60}")) } ?: "invalid_response")
             }
             envelope["result"]?.jsonObject ?: throw AndroidToolRpcException("invalid_response")
         }

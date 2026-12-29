@@ -27,7 +27,7 @@ class AndroidToolClientTest {
         server.enqueue(MockResponse().setBody("""{"ok":true,"protocol_version":1,"result":{"request":null}}"""))
         assertNull(client.poll(device, "chat-id"))
         val req = server.takeRequest()
-        assertEquals("/plugins/android-tools/rpc", req.path)
+        assertEquals("/api/platforms/android_tools/events", req.path)
         assertEquals("Bearer test-key", req.getHeader("Authorization"))
         val body = req.body.readUtf8()
         assertTrue(body.contains("\"session_id\":\"chat-id\""))
@@ -40,6 +40,7 @@ class AndroidToolClientTest {
     }
     @Test fun `missing plugin is reported without exposing response body`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(404).setBody("sensitive server error"))
+        server.enqueue(MockResponse().setResponseCode(404).setBody("sensitive server error"))
         val error = runCatching { client.register("phone") }.exceptionOrNull() as AndroidToolRpcException
         assertEquals("plugin_missing", error.code)
         assertFalse(error.message!!.contains("sensitive"))
@@ -50,5 +51,17 @@ class AndroidToolClientTest {
         val body = server.takeRequest().body.readUtf8()
         assertTrue(body.contains("\"type\":\"tool.result\""))
         assertTrue(body.contains("\"status\":\"dispatched\""))
+    }
+    @Test fun `unavailable native ingress falls back to SDK route only`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setBody("""{"ok":true,"protocol_version":1,"result":{"request":null}}"""))
+        assertNull(client.poll(device, "chat-id"))
+        assertEquals("/api/platforms/android_tools/events", server.takeRequest().path)
+        assertEquals("/plugins/android-tools/rpc", server.takeRequest().path)
+    }
+    @Test fun `authentication failure never retries another route`() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401).setBody("{}"))
+        assertTrue(runCatching { client.poll(device, "chat-id") }.isFailure)
+        assertEquals(1, server.requestCount)
     }
 }

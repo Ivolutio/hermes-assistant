@@ -27,6 +27,18 @@ class BrokerTests(unittest.TestCase):
     def enqueue(self):
         return self.broker.enqueue("chat-1", "android_start_timer", {"seconds": 180, "label": "Tea"})
 
+    def test_shared_rpc_dispatch_rejects_invalid_protocol_and_operations(self):
+        for version in [None, True, 2, "1"]:
+            with self.assertRaises(Refused):
+                self.broker.rpc({"protocol_version": version, "type": "device.register"})
+        with self.assertRaisesRegex(Refused, "unknown_operation"):
+            self.broker.rpc({"protocol_version": 1, "type": "arbitrary.intent"})
+        phone = self.broker.rpc({"protocol_version": 1, "type": "device.register", "label": "RPC test"})
+        self.assertEqual({"request": None}, self.broker.rpc(dict(
+            protocol_version=1, type="device.poll", session_id="rpc-chat", **phone)))
+        self.assertEqual({"revoked": True}, self.broker.rpc(dict(
+            protocol_version=1, type="device.revoke", **phone)))
+
     def claim(self, request_id, phone=None):
         phone = phone or self.phone
         return self.broker.claim(phone["device_id"], phone["device_secret"], request_id)

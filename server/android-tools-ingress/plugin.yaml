@@ -1,0 +1,5 @@
+name: android-tools-ingress
+version: 0.1.0
+description: Authenticated profile-aware native ingress for the Android tools SDK plugin.
+provides_platforms:
+  - android_tools

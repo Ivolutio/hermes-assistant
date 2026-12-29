@@ -31,19 +31,7 @@ async def rpc(services, request):
         if not isinstance(body, dict) or type(body.get("protocol_version")) is not int or body.get("protocol_version") != 1:
             raise Refused("unsupported_protocol")
         mailbox = broker(services)
-        op = body.get("type")
-        if op == "device.register":
-            result = await asyncio.to_thread(mailbox.register, body.get("label"))
-        elif op == "device.poll":
-            result = await asyncio.to_thread(mailbox.poll, body.get("device_id"), body.get("device_secret"), body.get("session_id", ""))
-        elif op == "tool.result":
-            result = await asyncio.to_thread(mailbox.result, body.get("device_id"), body.get("device_secret"), body.get("request_id"), body.get("result"))
-        elif op == "tool.claim":
-            result = await asyncio.to_thread(mailbox.claim, body.get("device_id"), body.get("device_secret"), body.get("request_id"))
-        elif op == "device.revoke":
-            result = await asyncio.to_thread(mailbox.revoke, body.get("device_id"), body.get("device_secret"))
-        else:
-            raise Refused("unknown_operation")
+        result = await asyncio.to_thread(mailbox.rpc, body)
         payload = {"ok": True, "protocol_version": 1, "result": result}
         status = 200
     except (Refused, ValueError, TypeError) as error:

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -12,7 +14,8 @@ import android.speech.SpeechRecognizer
  * Speech recognition via Android's [SpeechRecognizer]. On API 31+ the
  * on-device recognizer is preferred when the device provides one
  * ([SpeechRecognizer.isOnDeviceRecognitionAvailable]); audio then never
- * leaves the phone. Otherwise this falls back to the normal system
+ * leaves the phone while that recognizer is in use. Unsupported/unavailable
+ * local languages fall back to the system recognizer. Otherwise this falls back to the normal system
  * recognizer, which MAY route audio through the platform provider's network
  * service (typically Google) and is not guaranteed to be local.
  *
@@ -24,6 +27,12 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
 
     private var recognizer: SpeechRecognizer? = null
     private var current: VoiceRecognizer.Listener? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var useSystemRecognizer = false
+    private var usingOnDevice = false
+    private var languageTag: String? = null
+    private var generation = 0
+    private var request = 0
 
     override fun isAvailable(): Boolean = runCatching {
         SpeechRecognizer.isRecognitionAvailable(context)
@@ -34,14 +43,33 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
         if (recognizer == null) runCatching { createRecognizer() }
     }
 
-    private val recognitionListener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) { current?.onReady() }
+    private fun recognitionListener(instance: Int) = object : RecognitionListener {
+        private val active: VoiceRecognizer.Listener?
+            get() = if (instance == generation) current else null
+        override fun onReadyForSpeech(params: Bundle?) { active?.onReady() }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() { current?.onEnd() }
+        override fun onEndOfSpeech() { active?.onEnd() }
 
         override fun onError(error: Int) {
+            if (instance != generation) return
+            if (usingOnDevice && (error == 12 || error == 13)) {
+                // Availability of the engine does not imply support for its current language.
+                // Invalidate this engine before destroying it: late callbacks must be ignored.
+                useSystemRecognizer = true
+                generation++
+                val pendingRequest = request
+                val listener = current
+                runCatching { recognizer?.destroy() }
+                recognizer = null
+                mainHandler.post {
+                    if (listener != null && current === listener && request == pendingRequest) {
+                        start(languageTag, listener)
+                    }
+                }
+                return
+            }
             if (error == ERROR_SERVER_DISCONNECTED) {
                 runCatching { recognizer?.destroy() }
                 recognizer = null
@@ -50,7 +78,7 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
                 error == SpeechRecognizer.ERROR_CLIENT ||
                 error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                 error == ERROR_SERVER_DISCONNECTED
-            current?.onError(errorText(error), transient)
+            active?.onError(errorText(error), transient)
         }
 
         override fun onResults(results: Bundle?) {
@@ -58,7 +86,7 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 .orEmpty()
-            current?.onFinal(text)
+            active?.onFinal(text)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -66,13 +94,15 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 .orEmpty()
-            if (text.isNotEmpty()) current?.onPartial(text)
+            if (text.isNotEmpty()) active?.onPartial(text)
         }
 
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
     override fun start(languageTag: String?, listener: VoiceRecognizer.Listener) {
+        request++
+        this.languageTag = languageTag
         current = listener
         val sr = recognizer ?: createRecognizer() ?: run {
             listener.onError("Speech recognition unavailable", transient = false)
@@ -84,11 +114,14 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
     }
 
     override fun stop() {
+        request++
         current = null
         runCatching { recognizer?.cancel() }
     }
 
     override fun release() {
+        request++
+        generation++
         current = null
         runCatching { recognizer?.destroy() }
         recognizer = null
@@ -97,12 +130,14 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
     private fun createRecognizer(): SpeechRecognizer? {
         return runCatching {
             if (!isAvailable()) return@runCatching null
-            val sr = (if (Build.VERSION.SDK_INT >= 31 &&
+            usingOnDevice = false
+            val sr = (if (!useSystemRecognizer && Build.VERSION.SDK_INT >= 31 &&
                 SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
             ) {
-                runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }.getOrNull()
+                runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }
+                    .getOrNull()?.also { usingOnDevice = true }
             } else null) ?: SpeechRecognizer.createSpeechRecognizer(context)
-            sr.setRecognitionListener(recognitionListener)
+            sr.setRecognitionListener(recognitionListener(++generation))
             recognizer = sr
             sr
         }.getOrElse { throwable ->
@@ -136,7 +171,7 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
         10 -> "Too many requests — try again"
         11 -> "Speech service disconnected"
         12 -> "Voice language not available — enable a language for voice typing in system settings"
-        13 -> "Voice language unavailable"
+        13 -> "Speech language model unavailable � download it in system settings"
         14 -> "Can't verify voice-language support"
         else -> "Recognition error ($code)"
     }

@@ -8,7 +8,7 @@ import dk.foss.jarvis.net.Http
  *
  * Sets [Http.applicationContext] so that the production network gate
  * ([AndroidApprovedOriginsStore]) can initialize on first call.  All network
- * callers (HermesClient, EventRpcClient, FcmRevokeWorker) use this gate before
+ * callers (HermesClient and AndroidToolClient) use this gate before
  * any socket is opened.
  */
 class HermesApplication : Application() {

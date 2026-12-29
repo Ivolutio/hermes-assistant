@@ -22,3 +22,13 @@ app/src/release/google-services.json
 opencode.json
 # Local Pi runtime state
 .atl/
+
+# Local builds and upstream SDK reference used by integration tests
+dist/
+*.log
+.reference/
+__pycache__/
+*.pyc
+.venv/
+*.sqlite3
+*.sqlite3-journal

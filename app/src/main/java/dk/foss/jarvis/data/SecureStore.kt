@@ -148,6 +148,10 @@ class SecureStore internal constructor(
     fun savePushApiKey(value: String) = saveSecret(PUSH_API_KEY_ALIAS, value)
     fun clearPushApiKey() = blobs.remove(PUSH_API_KEY_ALIAS)
 
+    fun loadAndroidToolRegistration(): String? = loadSecret(ANDROID_TOOLS_ALIAS)
+    fun saveAndroidToolRegistration(value: String) = blobs.putSync(ANDROID_TOOLS_ALIAS, cipher.encrypt(value))
+    fun clearAndroidToolRegistration() = blobs.removeSync(ANDROID_TOOLS_ALIAS)
+
     /** Atomically replaces the complete push enrollment in one encrypted blob. */
     fun saveDeviceRegistration(registration: DeviceRegistration) {
         val plain = listOf(
@@ -226,6 +230,7 @@ class SecureStore internal constructor(
         internal const val ORIGIN_ALIAS = "hermes_push_origin"
         internal const val PUSH_API_KEY_ALIAS = "hermes_push_api_key"
         internal const val DEVICE_REGISTRATION_ALIAS = "hermes_device_registration_v1"
+        internal const val ANDROID_TOOLS_ALIAS = "hermes_android_tools_v1"
 
         /** Alias for the encrypted connection-change journal blob.  Not public. */
         internal const val CONN_CHANGE_JOURNAL_ALIAS = "hermes_conn_journal"

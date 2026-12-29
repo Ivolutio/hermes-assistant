@@ -4,6 +4,12 @@ import android.app.KeyguardManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.lifecycle.viewmodel.compose.viewModel
+import dk.foss.jarvis.androidtools.AndroidToolsHost
+import dk.foss.jarvis.androidtools.AndroidToolsViewModel
+import dk.foss.jarvis.ui.ConversationScreen
+import dk.foss.jarvis.ui.ConversationViewModel
+import dk.foss.jarvis.ui.JarvisTheme
 
 /** Private conversation entry point launched by the voice-interaction session. */
 class AssistantActivity : ComponentActivity() {
@@ -11,7 +17,14 @@ class AssistantActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setVoiceInteractionActive(true)
         showOverLockScreen()
-        setContent { JarvisApp(this@AssistantActivity, startInConversation = true) }
+        setContent {
+            val tools: AndroidToolsViewModel = viewModel()
+            val voice: ConversationViewModel = viewModel()
+            JarvisTheme {
+                AndroidToolsHost(this@AssistantActivity, tools)
+                ConversationScreen(voice, onExit = { finish() })
+            }
+        }
     }
 
     internal fun setVoiceInteractionActive(active: Boolean) {

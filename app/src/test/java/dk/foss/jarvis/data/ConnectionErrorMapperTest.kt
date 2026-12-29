@@ -43,14 +43,14 @@ class ConnectionErrorMapperTest {
     @Test fun `hermesHttp_404_gives_connect_message`() {
         val err = HermesHttpError(404, "session_not_found", null, "session not found")
         val msg = ConnectionErrorMapper.mapTestConnectionError(err)
-        assertTrue("Must mention URL/connect", msg.contains("URL") || msg.contains("conectar"))
+        assertTrue("Must mention URL/connect", msg.contains("URL") || msg.contains("connect"))
         assertFalse("No status code", msg.contains("404"))
     }
 
     @Test fun `generic_http_error_gets_connect_message`() {
         val err = HermesHttpError(500, null, null, "Internal Server Error")
         val msg = ConnectionErrorMapper.mapTestConnectionError(err)
-        assertTrue("Generic connect message", msg.contains("conectar"))
+        assertTrue("Generic connect message", msg.contains("connect"))
         assertFalse("No status code", msg.contains("500"))
         assertFalse("No tech details", msg.contains("Server"))
     }
@@ -58,7 +58,7 @@ class ConnectionErrorMapperTest {
     @Test fun `blockedRequest_gets_neutral_message`() {
         val err = BlockedRequest("Insecure HTTP to 'http://10.0.0.1' is blocked")
         val msg = ConnectionErrorMapper.mapTestConnectionError(err)
-        assertEquals("Neutral blocked message", "✕ Conexión no permitida.", msg)
+        assertEquals("Neutral blocked message", "Connection not permitted.", msg)
         // No IP leaked
         assertFalse(msg.contains("10.0.0.1"))
     }
@@ -66,7 +66,7 @@ class ConnectionErrorMapperTest {
     @Test fun `invalidConnectionSettings_gets_url_format_message`() {
         val err = InvalidConnectionSettings("Empty URL")
         val msg = ConnectionErrorMapper.mapTestConnectionError(err)
-        assertTrue("URL format message", msg.contains("URL") || msg.contains("válida"))
+        assertTrue("URL format message", msg.contains("URL") || msg.contains("valid"))
         assertFalse("No 'Empty' leaked", msg.contains("Empty"))
         assertFalse("No raw exception", msg.contains("Empty URL"))
     }
@@ -75,7 +75,7 @@ class ConnectionErrorMapperTest {
         val err = HttpDowngradeNotAllowed()
         val msg = ConnectionErrorMapper.mapTestConnectionError(err)
         assertTrue("HTTPS to HTTP message", msg.contains("HTTPS") || msg.contains("HTTP"))
-        assertTrue("Maintain config", msg.contains("configuración anterior") || msg.contains("configuración"))
+        assertTrue("Maintain config", msg.contains("previous configuration") || msg.contains("configuration"))
         // No internal class name leaked
         assertFalse(msg.contains("HttpDowngradeNotAllowed"))
     }
@@ -83,7 +83,7 @@ class ConnectionErrorMapperTest {
     @Test fun `unknown_exception_gets_generic_connect_message`() {
         val err = RuntimeException("java.net.SocketException: Connection refused")
         val msg = ConnectionErrorMapper.mapTestConnectionError(err)
-        assertTrue("Generic connect message", msg.contains("conectar"))
+        assertTrue("Generic connect message", msg.contains("connect"))
         // No stack trace leaked
         assertFalse(msg.contains("SocketException"))
         assertFalse(msg.contains("Connection refused"))
@@ -95,24 +95,24 @@ class ConnectionErrorMapperTest {
     @Test fun `saveHttpDowngrade_gives_maintain_message`() {
         val msg = ConnectionErrorMapper.mapSaveError(HttpDowngradeNotAllowed())
         assertTrue("HTTPS to HTTP", msg.contains("HTTPS") || msg.contains("HTTP"))
-        assertTrue("Maintain config", msg.contains("configuración anterior") || msg.contains("configuración"))
+        assertTrue("Maintain config", msg.contains("previous configuration") || msg.contains("configuration"))
         assertFalse(msg.contains("HttpDowngradeNotAllowed"))
     }
 
     @Test fun `saveInvalidSettings_gives_url_format_message`() {
         val msg = ConnectionErrorMapper.mapSaveError(InvalidConnectionSettings("Opaque URL"))
-        assertTrue("URL format", msg.contains("URL") || msg.contains("válida"))
+        assertTrue("URL format", msg.contains("URL") || msg.contains("valid"))
         assertFalse(msg.contains("Opaque"))
     }
 
     @Test fun `saveBlockedRequest_gives_neutral_message`() {
         val msg = ConnectionErrorMapper.mapSaveError(BlockedRequest("Malformed URL"))
-        assertEquals("Neutral blocked message", "✕ Conexión no permitida.", msg)
+        assertEquals("Neutral blocked message", "Connection not permitted.", msg)
     }
 
     @Test fun `saveGeneric_throws_safe_message`() {
         val msg = ConnectionErrorMapper.mapSaveError(RuntimeException("DataStore locked"))
-        assertTrue("Generic save message", msg.contains("configuración") || msg.contains("guardar"))
+        assertTrue("Generic save message", msg.contains("configuration") || msg.contains("save"))
         assertFalse(msg.contains("DataStore"))
         assertFalse(msg.contains("locked"))
     }

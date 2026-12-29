@@ -27,12 +27,6 @@ import dk.foss.jarvis.hermes.canonicalEndpointIdentity
 import dk.foss.jarvis.net.AndroidApprovedOriginsStore
 import dk.foss.jarvis.net.BlockedRequest
 import dk.foss.jarvis.net.NetworkGate
-import dk.foss.jarvis.push.FcmLifecycle
-import dk.foss.jarvis.push.FcmConnectionEffects
-import dk.foss.jarvis.push.FcmRevokeWorker
-import dk.foss.jarvis.push.FcmTokenRegistration
-import dk.foss.jarvis.push.PushPrefs
-import androidx.work.WorkManager
 
 /** User configuration: how to reach Hermes. Model selection is left to Hermes. */
 data class JarvisSettings(
@@ -166,12 +160,12 @@ class SettingsStore internal constructor(
         store = AndroidApprovedOriginsStore.dataStorePreferences(context),
         secure = SecureStore.get(context),
         networkGate = null,
-        onConnectionChanged = { old, new ->
-            val app = context.applicationContext
-            FcmConnectionEffects(PushPrefs(app), DeviceRegistryStore(app), { FcmRevokeWorker.schedule(app) }, { WorkManager.getInstance(app).cancelUniqueWork(FcmTokenRegistration.WORK_NAME) }).onConnectionChanged(old, new)
-        },
-        withConnectionLock = { block -> FcmLifecycle.withLock { block() } },
+        withConnectionLock = { block -> connectionMutex.withLock { block() } },
     )
+
+    companion object {
+        private val connectionMutex = Mutex()
+    }
 
     private object Keys {
         val BASE_URL = stringPreferencesKey("base_url")
@@ -614,5 +608,4 @@ class SettingsStore internal constructor(
         }
     }
 
-    companion object
 }

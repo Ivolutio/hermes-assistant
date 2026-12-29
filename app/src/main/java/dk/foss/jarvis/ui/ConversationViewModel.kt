@@ -49,6 +49,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     private var spokenCount = 0
 
     private var settings: JarvisSettings? = null
+    private var restored = false
     private var tts: TtsEngine? = null
     private var source: EventSource? = null
     private var activeTurnJob: Job? = null
@@ -75,6 +76,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun ensureReady(): Boolean {
         return try {
+            if (!restored) { repo.restoreLatest(); restored = true }
             settings = settingsStore.settings.first()
             if (tts == null) tts = AndroidTts(getApplication(), languageTag = null)
             if (recognizer == null) {

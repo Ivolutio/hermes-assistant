@@ -42,6 +42,11 @@ class RedirectBlockingTest {
     /** Test streaming client derived from Http.streaming.newBuilder() with test-cert trust. */
     private var testStreamingClient: OkHttpClient? = null
 
+    // Pin the TLS fixture hostname: reverse lookup of the loopback address can
+    // return an unrelated hosts-file alias on Windows. Keep certificate hostname
+    // verification enabled and use the localhost SAN issued by this fixture.
+    private fun localUrl(server: MockWebServer, path: String) =
+        server.url(path).newBuilder().host("localhost").build()
     @Before fun setUp() {
         try { serverA.shutdown() } catch (_: Throwable) {}
         try { serverB.shutdown() } catch (_: Throwable) {}
@@ -106,7 +111,7 @@ class RedirectBlockingTest {
                 .addHeader("Location", "http://localhost:${serverBPlaintext.port}/path"))
 
             val conn = testClient!!.newCall(
-                okhttp3.Request.Builder().url(serverA.url("/")).build()
+                okhttp3.Request.Builder().url(localUrl(serverA, "/")).build()
             ).execute()
 
             assertEquals(302, conn.code)
@@ -127,10 +132,10 @@ class RedirectBlockingTest {
         // Server A (HTTPS with real cert) redirects to server B (HTTPS with real cert)
         serverA.enqueue(MockResponse()
             .setResponseCode(302)
-            .addHeader("Location", serverB.url("/target").toString()))
+            .addHeader("Location", localUrl(serverB, "/target").toString()))
 
         val conn = testClient!!.newCall(
-            okhttp3.Request.Builder().url(serverA.url("/")).build()
+            okhttp3.Request.Builder().url(localUrl(serverA, "/")).build()
         ).execute()
 
         assertEquals(302, conn.code)
@@ -146,7 +151,7 @@ class RedirectBlockingTest {
      */
     @Test fun `redirect_307_post_not_followed_bcount0`() = runBlocking {
         // Server A: 307 → B (actual HTTPS)
-        serverA.enqueue(MockResponse().setResponseCode(307).addHeader("Location", serverB.url("/").toString()))
+        serverA.enqueue(MockResponse().setResponseCode(307).addHeader("Location", localUrl(serverB, "/").toString()))
         // Server B: never called
         serverB.enqueue(MockResponse().setBody("B-RESPONSE"))
 
@@ -155,7 +160,7 @@ class RedirectBlockingTest {
         )
         val conn = testClient!!.newCall(
             okhttp3.Request.Builder()
-                .url(serverA.url("/"))
+                .url(localUrl(serverA, "/"))
                 .post(body)
                 .build()
         ).execute()
@@ -172,7 +177,7 @@ class RedirectBlockingTest {
      * 308 redirect with POST body must not follow. HTTPS A → actual HTTPS B.
      */
     @Test fun `redirect_308_post_not_followed_bcount0`() = runBlocking {
-        serverA.enqueue(MockResponse().setResponseCode(308).addHeader("Location", serverB.url("/").toString()))
+        serverA.enqueue(MockResponse().setResponseCode(308).addHeader("Location", localUrl(serverB, "/").toString()))
         serverB.enqueue(MockResponse().setBody("B-RESPONSE"))
 
         val body = """{"rpc":"test"}""".toRequestBody(
@@ -180,7 +185,7 @@ class RedirectBlockingTest {
         )
         val conn = testClient!!.newCall(
             okhttp3.Request.Builder()
-                .url(serverA.url("/"))
+                .url(localUrl(serverA, "/"))
                 .post(body)
                 .build()
         ).execute()
@@ -198,7 +203,7 @@ class RedirectBlockingTest {
      */
     @Test fun `redirect_307_sse_not_followed_bcount0`() = runBlocking {
         // Server A: 307 redirect (simulating a streaming endpoint)
-        serverA.enqueue(MockResponse().setResponseCode(307).addHeader("Location", serverB.url("/stream").toString()))
+        serverA.enqueue(MockResponse().setResponseCode(307).addHeader("Location", localUrl(serverB, "/stream").toString()))
         // Server B would return SSE content — but should never be called
         serverB.enqueue(MockResponse()
             .setBody("data: hello\ndata: world\n")
@@ -206,7 +211,7 @@ class RedirectBlockingTest {
 
         val conn = testStreamingClient!!.newCall(
             okhttp3.Request.Builder()
-                .url(serverA.url("/stream"))
+                .url(localUrl(serverA, "/stream"))
                 .build()
         ).execute()
 

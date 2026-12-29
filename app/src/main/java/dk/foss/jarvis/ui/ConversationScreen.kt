@@ -1,507 +1,55 @@
 package dk.foss.jarvis.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 
+/** Small transient assistant surface, not a chat/history application. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ConversationScreen(vm: ConversationViewModel, assistTrigger: Int, onExit: () -> Unit) {
-    val context = LocalContext.current
+fun ConversationScreen(vm: ConversationViewModel, onExit: () -> Unit) {
     val state by vm.state
     val transcript by vm.transcript
     val reply by vm.reply
     val error by vm.error
     val hint by vm.hint
-    val working by vm.working
-
-    val stalled by vm.stalled
-
-    val toolLabel by vm.toolLabel
-    val segments = vm.segments
-    val speakingIndex by vm.speakingIndex
-    val pendingText by vm.pendingText
-    val listState = rememberLazyListState()
-
-    var hasPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
-                PackageManager.PERMISSION_GRANTED,
-        )
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed) vm.startListening() else vm.hint.value = "Microphone permission is required for voice input."
     }
-    val permLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        hasPermission = granted
-        if (granted) vm.startListening()
+    LaunchedEffect(Unit) { vm.resetView(); permission.launch(android.Manifest.permission.RECORD_AUDIO) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) vm.stopAll() }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer); vm.stopAll() }
     }
-
-    LaunchedEffect(Unit) {
-        vm.resetView()
-        if (!hasPermission) {
-            permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        } else {
-            vm.startListening()
-        }
-    }
-    var lastTrigger by remember { mutableStateOf(assistTrigger) }
-    LaunchedEffect(assistTrigger) {
-        if (assistTrigger != lastTrigger) {
-            lastTrigger = assistTrigger
-            // Long-press assist gesture: start listening immediately.
-            if (hasPermission && state == ConvState.Idle) {
-                vm.startListening()
-            }
-        }
-    }
-    LaunchedEffect(speakingIndex) {
-        if (speakingIndex in 0 until segments.size) {
-            listState.animateScrollToItem(speakingIndex)
-        }
-    }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) vm.stopAll()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            vm.stopAll()
-        }
-    }
-
-    val isActive = state != ConvState.Idle && error == null
-
-    DeepSpaceBackground(active = isActive) {
-        Box(Modifier.fillMaxSize().statusBarsPadding().padding(20.dp)) {
-            // Top-right close button
-            IconButton(
-                onClick = onExit,
-                modifier = Modifier.align(Alignment.TopEnd),
-            ) {
-                Icon(
-                    Icons.Default.Close,
-                    contentDescription = "Close",
-                    tint = JarvisColors.TextPrimary.copy(alpha = 0.7f),
-                )
-            }
-
-            // Show error layout when error != null, regardless of state
-            if (error != null) {
-                ErrorLayout(
-                    errorMessage = error!!,
-                    onRetry = {
-                        if (hasPermission) vm.onMicTap()
-                        else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    },
-                    onDismiss = onExit,
-                )
-            } else {
-                when (state) {
-                    ConvState.Idle -> IdleContent(
-                        hasPermission = hasPermission,
-                        hint = hint,
-                        onMicTap = {
-                            if (hasPermission) vm.onMicTap()
-                            else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        },
-                    )
-                    ConvState.Listening -> ListeningContent(
-                        transcript = transcript,
-                        onMicTap = {
-                            if (hasPermission) vm.onMicTap()
-                            else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        },
-                    )
-                    ConvState.Thinking -> ThinkingContent(
-                        transcript = transcript,
-                        stalled = stalled,
-                        toolLabel = toolLabel,
-                        onMicTap = {
-                            if (hasPermission) vm.onMicTap()
-                            else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        },
-                    )
-                    ConvState.Speaking -> SpeakingContent(
-                        segments = segments,
-                        speakingIndex = speakingIndex,
-                        pendingText = pendingText,
-                        listState = listState,
-                        onMicTap = {
-                            if (hasPermission) vm.onMicTap()
-                            else permLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun IdleContent(hasPermission: Boolean, hint: String?, onMicTap: () -> Unit) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(28.dp),
-        ) {
-                StatusTag("TAP MIC TO TALK", JarvisColors.Blue)
-
-                BrickVisualizer(modifier = Modifier.size(200.dp), label = "Ready for voice input")
-
-            // Square control: the visualizer is the voice signal, not the button.
-            Box(contentAlignment = Alignment.Center) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .background(JarvisColors.Blue)
-                        .clickable { onMicTap() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Default.Mic, contentDescription = "Microphone", modifier = Modifier.size(24.dp), tint = Color.White)
-                }
-            }
-
-            // Caption or hint
-            if (hint != null) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = hint,
-                        fontFamily = DmSans,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 14.sp,
-                        color = JarvisColors.CyanText,
-                    )
-                    Text(
-                        text = "Tap the mic to talk",
-                        fontFamily = DmSans,
-                        fontWeight = FontWeight.Normal,
-                        fontSize = 14.sp,
-                        color = JarvisColors.Muted,
-                    )
-                }
-            } else {
-                Text(
-                    text = "Tap the mic to talk",
-                    fontFamily = DmSans,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 14.sp,
-                    color = JarvisColors.TextSecondary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ListeningContent(transcript: String, onMicTap: () -> Unit) {
-    Box(Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            StatusTag("LISTENING", JarvisColors.Blue)
-
-            Spacer(Modifier.height(32.dp))
-
-            BrickVisualizer(modifier = Modifier.size(200.dp), label = "Listening")
-
-            if (transcript.isNotEmpty()) {
-                Spacer(Modifier.height(32.dp))
-                Text(
-                    text = transcript,
-                    fontFamily = SpaceGrotesk,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 19.sp,
-                    color = JarvisColors.TextPrimaryAlpha,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                // Blinking caret
-                Box(
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .width(2.dp)
-                        .height(20.sp.value.dp)
-                        .background(JarvisColors.Blue),
-                )
-            }
-        }
-
-        MicFab(
-            onMicTap = onMicTap,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 24.dp),
-        )
-    }
-}
-
-@Composable
-private fun ThinkingContent(
-    transcript: String,
-    stalled: Boolean,
-    toolLabel: String?,
-    onMicTap: () -> Unit,
-) {
-    Box(Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            StatusTag(
-                text = when {
-                    toolLabel != null -> toolLabel.uppercase()
-                    stalled -> "WORKING"
-                    else -> "THINKING"
-                },
-                color = JarvisColors.ThinkBlue,
-            )
-
-            Spacer(Modifier.height(32.dp))
-
-            BrickVisualizer(modifier = Modifier.size(160.dp), label = "Thinking")
-
-            if (transcript.isNotEmpty()) {
-                Spacer(Modifier.height(24.dp))
-                Text(
-                    text = "\u201C$transcript\u201D",
-                    fontFamily = SpaceGrotesk,
-                    fontWeight = FontWeight.Normal,
-                    fontSize = 18.sp,
-                    color = JarvisColors.TextPrimary.copy(alpha = 0.8f),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                )
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Text("processing", fontFamily = RobotoMono, fontSize = 12.sp, color = JarvisColors.TextSecondary)
-        }
-
-        MicFab(
-            onMicTap = onMicTap,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 24.dp),
-        )
-    }
-}
-
-@Composable
-private fun SpeakingContent(
-    segments: List<String>,
-    speakingIndex: Int,
-    pendingText: String,
-    listState: androidx.compose.foundation.lazy.LazyListState,
-    onMicTap: () -> Unit,
-) {
-    Box(Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Spacer(Modifier.height(16.dp))
-
-            // Compact brick field + status
-            BrickVisualizer(modifier = Modifier.size(120.dp), label = "Speaking")
-
-            Spacer(Modifier.height(8.dp))
-
-            StatusTag("SPEAKING", JarvisColors.Blue)
-
-            Spacer(Modifier.height(16.dp))
-
-            // Reply inside glass card
-            GlassCard(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 104.dp),
-                ) {
-                    items(segments.size) { i ->
-                        val isSpeaking = i == speakingIndex
-                        Text(
-                            text = segments[i],
-                            fontFamily = SpaceGrotesk,
-                             fontWeight = if (isSpeaking) FontWeight.Medium else FontWeight.Normal,
-                            fontSize = if (isSpeaking) 20.sp else 16.sp,
-                            textAlign = TextAlign.Center,
-                             color = if (isSpeaking) JarvisColors.CyanText else JarvisColors.TextPrimary,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (pendingText.isNotEmpty()) {
-                        item {
-                            Text(
-                                text = pendingText,
-                                fontFamily = SpaceGrotesk,
-                                fontWeight = FontWeight.Normal,
-                                fontSize = 16.sp,
-                                textAlign = TextAlign.Center,
-                                color = JarvisColors.TextSecondary,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        MicFab(
-            onMicTap = onMicTap,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 24.dp),
-        )
-    }
-}
-
-@Composable
-private fun MicFab(onMicTap: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .background(JarvisColors.Blue)
-                .clickable { onMicTap() },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.Default.Mic,
-                contentDescription = "Microphone",
-                modifier = Modifier.size(24.dp),
-                tint = Color.White,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ErrorLayout(
-    errorMessage: String,
-    onRetry: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            // Server-off icon with orange ring
-            Box(
-                modifier = Modifier.size(100.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(80.dp)
-                        .border(.5.dp, JarvisColors.ErrorOrange),
-                )
-                // Server-off glyph (simplified)
-                Text(
-                    text = "\u2300",
-                    fontSize = 36.sp,
-                    color = JarvisColors.ErrorOrange,
-                )
-            }
-
-            Text(
-                text = "Can't reach Hermes",
-                fontFamily = SpaceGrotesk,
-                fontWeight = FontWeight.Medium,
-                fontSize = 21.sp,
-                color = JarvisColors.ErrorOrange,
-            )
-
-            Text(
-                text = errorMessage,
-                fontFamily = DmSans,
-                fontWeight = FontWeight.Normal,
-                fontSize = 14.sp,
-                color = JarvisColors.TextSecondary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-            )
-
-            Spacer(Modifier.height(8.dp))
-
-            PillButton(
-                text = "Retry",
-                onClick = onRetry,
-                accent = true,
-            )
-
-            androidx.compose.material3.TextButton(onClick = onDismiss) {
-                Text(
-                    text = "Dismiss",
-                    fontFamily = DmSans,
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 14.sp,
-                    color = JarvisColors.Muted,
-                )
-            }
+    Scaffold(topBar = { TopAppBar(title = { Text("Hermes assistant") },
+        actions = { TextButton(onClick = onExit) { Text("Close") } }) }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(when (state) {
+                ConvState.Idle -> "Ready"
+                ConvState.Listening -> "Listening..."
+                ConvState.Thinking -> "Working..."
+                ConvState.Speaking -> "Speaking..."
+            }, style = MaterialTheme.typography.headlineSmall)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            hint?.let { Text(it) }
+            if (transcript.isNotBlank()) Text(transcript, style = MaterialTheme.typography.bodyLarge)
+            if (reply.isNotBlank()) Text(reply, style = MaterialTheme.typography.bodyLarge)
+            Button(onClick = {
+                if (state == ConvState.Idle) permission.launch(android.Manifest.permission.RECORD_AUDIO)
+                else vm.onMicTap()
+            }) { Text(if (state == ConvState.Idle) "Talk" else "Interrupt") }
         }
     }
 }

@@ -32,30 +32,30 @@ object ConnectionErrorMapper {
                             detail == "401" ||
                             detail == "403" ||
                             detail.contains("gateway_auth", ignoreCase = true) -> {
-                        "✕ Autenticación incorrecta. Verifica tu API key."
+                        "Authentication failed. Check your API key."
                     }
                     detail.contains("session_not_found", ignoreCase = true) ||
                             detail == "404" -> {
-                        "✕ No se pudo conectar. Verifica la URL del servidor."
+                        "Unable to connect. Check the server URL."
                     }
                     else -> {
-                        "✕ No se pudo conectar con el servidor. Verifica tu conexión."
+                        "Unable to connect to the server. Check your connection."
                     }
                 }
             }
             is BlockedRequest -> {
-                "✕ Conexión no permitida."
+                "Connection not permitted."
             }
             // HttpDowngradeNotAllowed extends InvalidConnectionSettings, so check it first.
             is HttpDowngradeNotAllowed -> {
-                "✕ No se puede cambiar de HTTPS a HTTP. Manteniendo configuración anterior."
+                "Cannot switch from HTTPS to HTTP. Keeping the previous configuration."
             }
             is InvalidConnectionSettings -> {
-                "✕ La dirección no es válida. Verifica el formato de la URL."
+                "Invalid address. Check the URL format."
             }
             else -> {
                 // Generic network error — no implementation details exposed
-                "✕ No se pudo conectar con el servidor. Verifica tu conexión."
+                "Unable to connect to the server. Check your connection."
             }
         }
     }
@@ -69,16 +69,16 @@ object ConnectionErrorMapper {
     fun mapSaveError(to: Throwable): String {
         return when (to) {
             is HttpDowngradeNotAllowed -> {
-                "✕ No se puede cambiar de HTTPS a HTTP. Manteniendo configuración anterior."
+                "Cannot switch from HTTPS to HTTP. Keeping the previous configuration."
             }
             is InvalidConnectionSettings -> {
-                "✕ La dirección no es válida. Verifica el formato de la URL."
+                "Invalid address. Check the URL format."
             }
             is BlockedRequest -> {
-                "✕ Conexión no permitida."
+                "Connection not permitted."
             }
             else -> {
-                "✕ No se pudo guardar la configuración. Reintenta más tarde."
+                "Unable to save configuration. Try again later."
             }
         }
     }

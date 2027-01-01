@@ -28,6 +28,7 @@ class AssistantSessionRecoveryTest {
     private val server = MockWebServer()
     private val viewModels = ViewModelStore()
     private val requests = CopyOnWriteArrayList<String>()
+    private val chatBodies = CopyOnWriteArrayList<String>()
     private var streaming = true
     private var rejectReplacement = false
     private var toolBeforeError = false
@@ -38,6 +39,7 @@ class AssistantSessionRecoveryTest {
 
     @Before fun setup() {
         val app = instrumentation.targetContext.applicationContext as Application
+        app.getSharedPreferences("assistant_upgrades", android.content.Context.MODE_PRIVATE).edit().putInt("toolset_revision", 2).commit()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
@@ -48,6 +50,7 @@ class AssistantSessionRecoveryTest {
                     path == "/api/sessions" -> MockResponse().setResponseCode(201)
                         .setBody("""{"session":{"id":"replacement"}}""")
                     path.contains("/chat") -> {
+                        chatBodies.add(request.body.readUtf8())
                         val missing = path.contains("expired") || rejectReplacement
                         if (missing && streaming && (missingInFrame || toolBeforeError)) {
                             val tool = if (toolBeforeError) "event: tool.started\ndata: {\"tool\":\"android_start_timer\"}\n\n" else ""
@@ -84,8 +87,11 @@ class AssistantSessionRecoveryTest {
         server.shutdown()
     }
 
-    private fun sendAndWait(success: Boolean) {
-        instrumentation.runOnMainSync { vm.sendText("hello") }
+    private fun sendAndWait(success: Boolean, share: Boolean = false) {
+        instrumentation.runOnMainSync {
+            if (share) vm.shareContent("hello", "Shared details", "data:image/png;base64,AAAA", false)
+            else vm.sendText("hello")
+        }
         val deadline = SystemClock.uptimeMillis() + 15000
         var complete = false
         while (!complete && SystemClock.uptimeMillis() < deadline) {
@@ -100,7 +106,7 @@ class AssistantSessionRecoveryTest {
             if (success) {
                 assertNull(vm.error.value)
                 assertEquals("replacement", repo.sessionId)
-                assertEquals(1, repo.messages.count { it.role == "user" && it.text == "hello" })
+                assertEquals(1, repo.messages.count { it.role == "user" })
             }
         }
     }
@@ -150,5 +156,15 @@ class AssistantSessionRecoveryTest {
         assertFalse(requests.any { it.contains("foreign-session") })
         assertEquals(1, requests.count { it.contains("/chat") })
         instrumentation.runOnMainSync { assertFalse(repo.messages.any { it.text.contains("Private earlier") }) }
+    }
+
+    @Test fun imageAndSharedTextSurviveSafeSessionRecoveryWithoutPersistingBase64() {
+        sendAndWait(true, share = true)
+        assertEquals(2, chatBodies.size)
+        assertTrue(chatBodies.all { it.contains("data:image/png;base64,AAAA") && it.contains("Shared details") })
+        instrumentation.runOnMainSync {
+            assertFalse(repo.messages.any { it.text.contains("base64") })
+            assertTrue(repo.messages.any { it.text.contains("Shared details") })
+        }
     }
 }

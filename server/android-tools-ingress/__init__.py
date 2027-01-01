@@ -56,7 +56,8 @@ class AndroidToolsIngress(BasePlatformAdapter):
 
     async def dispatch_http_event(self, payload):
         try:
-            if len(json.dumps(payload).encode()) > 8192:
+            limit = 131072 if isinstance(payload, dict) and payload.get("type") == "device.apps" else 8192
+            if len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()) > limit:
                 raise self.module.Refused("payload_too_large")
             result = await asyncio.to_thread(self.mailbox.rpc, payload)
             return {"ok": True, "protocol_version": 1, "result": result}

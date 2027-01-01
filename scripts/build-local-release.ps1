@@ -1,4 +1,4 @@
-param([string]$Version = '0.4.2-session-recovery')
+param([string]$Version = '0.5.0-phone-tools')
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {

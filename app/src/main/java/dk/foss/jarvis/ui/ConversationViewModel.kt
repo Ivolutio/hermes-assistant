@@ -15,10 +15,13 @@ import dk.foss.jarvis.voice.AndroidTts
 import dk.foss.jarvis.voice.SpeechInput
 import dk.foss.jarvis.voice.TtsEngine
 import dk.foss.jarvis.voice.VoiceRecognizer
+import dk.foss.jarvis.sharing.SharedTurn
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.sse.EventSource
 
 enum class ConvState { Idle, Listening, Thinking, Speaking }
@@ -64,6 +67,10 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     private var retriedThisTurn = false
     private var sessionRecovery = AssistantSessionRecovery()
     private var sessionAttempt = 0
+    private var stagedShare: SharedTurn? = null
+    private var turnImageDataUrl: String? = null
+    private var startingListen = false
+    private val readyMutex = Mutex()
 
     // Speak a complete sentence that's been sitting in the buffer once the stream
     // goes quiet (e.g. the agent paused to run a tool), not only when more text arrives.
@@ -76,9 +83,18 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { ensureReady() }
     }
 
-    private suspend fun ensureReady(): Boolean {
-        return try {
-            if (!restored) { repo.restoreLatest(); restored = true }
+    private suspend fun ensureReady(): Boolean = readyMutex.withLock {
+        try {
+            if (!restored) {
+                repo.restoreLatest()
+                val upgrades = getApplication<Application>().getSharedPreferences("assistant_upgrades", android.content.Context.MODE_PRIVATE)
+                if (upgrades.getInt("toolset_revision", 0) < 2) {
+                    // Hermes caches tools per session. Archive once so new tools use a fresh server prompt.
+                    if (repo.sessionId != null || repo.messages.isNotEmpty()) repo.startNewAtomically()
+                    check(upgrades.edit().putInt("toolset_revision", 2).commit())
+                }
+                restored = true
+            }
             settings = settingsStore.settings.first()
             if (tts == null) tts = AndroidTts(getApplication(), languageTag = null)
             if (recognizer == null) {
@@ -98,28 +114,52 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startListening() {
+        if (startingListen || state.value == ConvState.Listening) return
+        startingListen = true
         // A conversation auto-continues: after Hermes speaks it listens again.
         continuous = true
         retriedThisTurn = false
         activeTurnJob?.cancel()
         activeTurnJob = viewModelScope.launch {
-            if (!ensureReady()) return@launch
-            if (settings?.isConfigured != true) {
-                error.value = "Configure Hermes in Settings first."
-                state.value = ConvState.Idle
-                return@launch
-            }
-            beginTurn()
-            state.value = ConvState.Listening
-            startRecognition()
+            try {
+                if (!ensureReady()) return@launch
+                if (settings?.isConfigured != true) {
+                    error.value = "Configure Hermes in Settings first."
+                    state.value = ConvState.Idle
+                    return@launch
+                }
+                beginTurn()
+                state.value = ConvState.Listening
+                startRecognition()
+            } finally { startingListen = false }
         }
     }
 
     /** Typed requests share the same Hermes session and cancellation rules as speech. */
     fun sendText(text: String) {
+        sendRequest(text, null)
+    }
+
+    /** Explicitly shared image/text is kept in memory for this turn and its one safe recovery. */
+    fun shareContent(question: String, sharedText: String, imageDataUrl: String?, voice: Boolean) {
+        stopAll()
+        activeTurnJob = viewModelScope.launch {
+            if (!ensureReady()) return@launch
+            val s = settings ?: return@launch
+            if (!s.isConfigured) { error.value = "Configure Hermes in Settings first."; return@launch }
+            val share = SharedTurn(sharedText, imageDataUrl, originIdentity(s.baseUrl, s.apiKey))
+            if (voice) {
+                stagedShare = share.copy(text = if (question.isBlank()) sharedText else "$question\n\n$sharedText")
+                startListening()
+            } else sendRequest(question.ifBlank { if (imageDataUrl != null) "Explain this image." else "Help me with this shared content." }, share)
+        }
+    }
+
+    private fun sendRequest(text: String, share: SharedTurn?) {
         val message = text.trim()
         if (message.isEmpty()) return
         stopAll()
+        stagedShare = share
         activeTurnJob = viewModelScope.launch {
             if (!ensureReady()) return@launch
             if (settings?.isConfigured != true) {
@@ -138,6 +178,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     private fun beginTurn() {
         turn++
         sessionRecovery = AssistantSessionRecovery()
+        turnImageDataUrl = null
         main.removeCallbacks(idleFlush)
         main.removeCallbacks(stallIndicator)
         working.value = false
@@ -215,7 +256,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
         })
     }
 
-    private fun think(userText: String) {
+    private fun think(inputText: String) {
         val myTurn = turn
         hint.value = null
         state.value = ConvState.Thinking
@@ -223,6 +264,15 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
         main.postDelayed(stallIndicator, STALL_MS)
 
         val s = settings ?: return
+        val share = stagedShare
+        stagedShare = null
+        if (share != null && share.origin != originIdentity(s.baseUrl, s.apiKey)) {
+            error.value = "Connection changed. Review and share the content again."
+            goIdle()
+            return
+        }
+        val userText = share?.message(inputText) ?: inputText
+        turnImageDataUrl = share?.imageDataUrl
         val client = HermesClient(s.baseUrl, s.apiKey)
         // Resolve continuity and transport at the repository/transport boundary.
         activeTurnJob?.cancel()
@@ -421,14 +471,14 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 goIdle()
             }
-        })
+        }, imageDataUrl = turnImageDataUrl)
     }
 
     private suspend fun sendSessionTurnNonStreaming(
         client: HermesClient, sid: String, userText: String, myTurn: Int,
         features: ServerFeatures, baseUrl: String, apiKey: String,
     ) {
-        val result = client.sendSessionTurn(sid, userText)
+        val result = client.sendSessionTurn(sid, userText, turnImageDataUrl)
         onMain {
             if (turn != myTurn) return@onMain
             val failure = result.exceptionOrNull()
@@ -563,6 +613,9 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopAll() {
         continuous = false
+        startingListen = false
+        stagedShare = null
+        turnImageDataUrl = null
         turn++
         activeTurnJob?.cancel()
         activeTurnJob = null

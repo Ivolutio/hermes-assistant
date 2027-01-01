@@ -31,7 +31,8 @@ class SDKContractTests(unittest.IsolatedAsyncioTestCase):
         return response.status, json.loads(response.body)
 
     async def test_real_sdk_tools_register_and_route_returns_results(self):
-        self.assertEqual({"android_start_timer", "android_set_alarm", "android_open_clock"},
+        self.assertEqual({"android_start_timer", "android_set_alarm", "android_open_clock",
+                          "android_list_apps", "android_open_app", "android_media_control", "android_set_media_volume"},
                          {tool.name for tool in plugin.plugin.tools})
         status, response = await self.rpc("device.register", label="SDK phone")
         self.assertEqual(200, status)
@@ -61,6 +62,37 @@ class SDKContractTests(unittest.IsolatedAsyncioTestCase):
         request = RouteRequest("POST", "", {}, {}, b"x" * 8193, "application/json")
         response = await plugin.rpc(self.services, request)
         self.assertEqual("payload_too_large", json.loads(response.body)["error"])
+
+    async def test_catalog_route_limits_and_direct_tool_result(self):
+        _, registered = await self.rpc("device.register", label="Phone")
+        phone = registered["result"]
+        apps = [{"package_name": f"example.app{i}", "label": "x" * 140} for i in range(60)]
+        status, _ = await self.rpc("device.apps", **phone, apps=apps)
+        self.assertEqual(200, status)
+        await self.rpc("device.poll", **phone, session_id="sdk-chat")
+        listed = self.host.call_tool("android_list_apps", {})
+        self.assertCountEqual(apps, listed["apps"])
+        for op, items in [("device.register", apps), ("device.apps", apps * 15)]:
+            _, response = await self.rpc(op, **phone, apps=items)
+            self.assertEqual("payload_too_large", response["error"])
+
+    async def test_expanded_sdk_arguments(self):
+        tools = {t.name: t for t in plugin.plugin.tools}
+        cases = [
+            ("android_list_apps", {}, [{"device_id": "other"}]),
+            ("android_open_app", {"package_name": "com.example"}, [
+                {}, {"package_name": "intent://x"}, {"package_name": 1}]),
+            ("android_media_control", {"action": "play"}, [{}, {"action": "mute"}, {"action": True}]),
+            ("android_set_media_volume", {"percent": 100}, [
+                {}, *({"percent": v} for v in [-1, 101, "50", True, 50.0])]),
+        ]
+        for name, valid, invalid in cases:
+            tool = tools[name]
+            tool.parse(valid)
+            self.assertFalse(tool.schema["parameters"]["additionalProperties"])
+            for arguments in [*invalid, {**valid, "intent": "custom"}]:
+                with self.subTest(tool=name, arguments=arguments), self.assertRaises(TypeError):
+                    tool.parse(arguments)
 
     async def test_model_cannot_supply_ctx(self):
         tool = next(t for t in plugin.plugin.tools if t.name == "android_start_timer")

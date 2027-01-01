@@ -19,8 +19,7 @@ fun AndroidToolsHost(activity: ComponentActivity, vm: AndroidToolsViewModel) {
         AlertDialog(
             onDismissRequest = { vm.answer(false) },
             title = { Text("Allow Android action?") },
-            text = { Text(AndroidToolPolicy.description(confirmation.command) +
-                "\n\nThis hands the request to your clock app. Hermes cannot verify whether a timer or alarm is actually running.") },
+            text = { Text(AndroidToolPolicy.description(confirmation.command)) },
             confirmButton = { TextButton(onClick = { vm.answer(true) }) { Text("Allow once") } },
             dismissButton = { TextButton(onClick = { vm.answer(false) }) { Text("Decline") } },
         )
@@ -34,11 +33,19 @@ fun AndroidToolsSection(activity: ComponentActivity, vm: AndroidToolsViewModel) 
             Text("Android tools", modifier = Modifier.weight(1f).padding(top = 12.dp))
             Switch(checked = vm.enabled, onCheckedChange = vm::setToolsEnabled)
         }
-        Text("Let Hermes request timers, alarms and the clock in this conversation. Works while Hermes is open; every action needs confirmation.")
+        Text("While Hermes is open, share the launcher app list and allow requests for clock actions, app opening and media controls.")
         Text(vm.status, style = MaterialTheme.typography.bodySmall)
         vm.lastResult?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         if (vm.enabled) {
+            ActionCategory.values().forEach { category ->
+                Row(Modifier.fillMaxWidth()) {
+                    Text(category.setting, modifier = Modifier.weight(1f).padding(top = 12.dp))
+                    Switch(checked = category in vm.approvals, onCheckedChange = { vm.setApproval(category, it) })
+                }
+            }
             Text("Local tests (these do not contact Hermes)", style = MaterialTheme.typography.labelMedium)
+            TextButton(onClick = vm::countApps) { Text("Count launchable apps") }
+            TextButton(onClick = { vm.test(activity, "android_media_control") }, enabled = vm.pending == null) { Text("Test media pause") }
             TextButton(onClick = { vm.test(activity, "android_start_timer") }, enabled = vm.pending == null) { Text("Test 30-second timer") }
             TextButton(onClick = { vm.test(activity, "android_set_alarm") }, enabled = vm.pending == null) { Text("Test alarm in two minutes") }
             TextButton(onClick = { vm.test(activity, "android_open_clock") }, enabled = vm.pending == null) { Text("Open clock") }

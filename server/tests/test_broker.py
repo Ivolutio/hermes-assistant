@@ -156,6 +156,67 @@ class BrokerTests(unittest.TestCase):
             row = dict(db.execute("SELECT * FROM devices").fetchone())
         self.assertNotIn(self.phone["device_secret"], json.dumps(row))
 
+    def upload(self, apps, phone=None):
+        return self.broker.rpc(dict(protocol_version=1, type="device.apps", apps=apps,
+                                    **(phone or self.phone)))
+
+    def test_catalog_auth_atomic_replacement_and_validation(self):
+        app = {"package_name": "com.example", "label": "Music"}
+        self.upload([app])
+        with self.assertRaisesRegex(Refused, "device_auth_failed"):
+            self.upload([], self.phone | {"device_secret": "invalid"})
+        for invalid in [None, [app, app], [app] * 1001, [app | {"intent": "x"}],
+                        *([app | {"package_name": v}] for v in ["com..x", "1.x", "a.b/c", 42]),
+                        *([app | {"label": v}] for v in ["x" * 161, "a\x7fb", "a\nb", None])]:
+            with self.assertRaises(Refused):
+                self.upload(invalid)
+            self.assertEqual({"apps": [app]}, self.broker.list_apps("chat-1"))
+        self.upload([])
+        with self.assertRaisesRegex(Refused, "package_not_in_catalog"):
+            self.broker.enqueue("chat-1", "android_open_app", {"package_name": "com.example"})
+
+    def test_catalog_presence_and_device_isolation(self):
+        app = {"package_name": "com.example", "label": "Player"}
+        self.upload([app])
+        other = self.broker.register("Other")
+        self.poll("chat-2", other)
+        self.assertEqual({"apps": []}, self.broker.list_apps("chat-2"))
+        with self.assertRaisesRegex(Refused, "package_not_in_catalog"):
+            self.broker.enqueue("chat-2", "android_open_app", {"package_name": "com.example"})
+        self.poll("chat-1", other)
+        with self.assertRaisesRegex(Refused, "multiple_phones"):
+            self.broker.list_apps("chat-1")
+        self.poll("chat-2", other)
+        self.now += module.PRESENCE_MS
+        self.upload([app])
+        with self.assertRaisesRegex(Refused, "phone_not_connected"):
+            self.broker.list_apps("chat-1")
+
+    def test_catalog_removed_with_registration(self):
+        app = {"package_name": "com.test", "label": "Test"}
+        for stale in (False, True):
+            self.phone = self.broker.register("Temporary")
+            self.upload([app])
+            if stale:
+                self.now += 86400001
+                self.broker.register("Replacement")
+            else:
+                self.broker.revoke(self.phone["device_id"], self.phone["device_secret"])
+            with self.broker.db() as db:
+                self.assertEqual(0, db.execute("SELECT COUNT(*) FROM apps").fetchone()[0])
+
+    def test_new_commands_roundtrip(self):
+        self.upload([{"package_name": "com.example", "label": "Music"}])
+        commands = [("android_open_app", {"package_name": "com.example"}),
+                    *(("android_media_control", {"action": a}) for a in module.MEDIA_ACTIONS),
+                    *(("android_set_media_volume", {"percent": p}) for p in (0, 100))]
+        for tool, args in commands:
+            request_id = self.broker.enqueue("chat-1", tool, args)
+            request = self.poll()["request"]
+            self.assertEqual((tool, args), (request["tool"], request["arguments"]))
+            self.claim(request_id)
+            self.result(request_id)
+
     def test_parameter_validation(self):
         invalid = [
             ("android_start_timer", {"seconds": True}),

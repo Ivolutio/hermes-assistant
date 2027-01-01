@@ -26,14 +26,18 @@ preferred where available, but offline processing is not guaranteed.
 
 ## Android tools
 
-The initial tools are:
+The phone tools are:
 
 - `android_start_timer`: hand a timer request to the clock app.
 - `android_set_alarm`: hand a one-off local-time alarm request to the clock app.
 - `android_open_clock`: open the clock/alarms screen.
+- `android_list_apps` / `android_open_app`: find and open any launchable app on this phone.
+- `android_media_control`: play, pause, next, previous or stop.
+- `android_set_media_volume`: set media volume from 0 to 100 percent.
 
-Enable **Android tools** in configuration. Each action needs confirmation on the
-unlocked phone. The local test buttons work without a server plugin. To let Hermes
+Enable **Android tools** in configuration. Actions need confirmation by default;
+you can allow clock actions, app opening and media separately without repeated
+prompts. The phone must still be unlocked and Hermes in the foreground. The local test buttons work without a server plugin. To let Hermes
 call the tools and receive structured results, install the included
 [`server/android-tools`](server/android-tools) plugin on a compatible Hermes server.
 
@@ -44,6 +48,20 @@ phone in the same chat session. No background service or Firebase is needed.
 A successful `dispatched` result means the request was handed to a clock app; it
 is not proof that the timer is actually running. Interrupted/uncertain operations
 are never automatically replayed.
+
+## Discuss screen content
+
+Use **Screen** in the assistant bubble, drag around a region and adjust its
+context margin (12% by default). Preview the crop, then type a question, choose
+**Ask by voice**, or **Send to Hermes**. Only this explicit action uploads the
+selected image. Screenshots remain in app memory, not local conversation files.
+Android may withhold screen context for secure apps or assistant privacy settings;
+in that case, share a screenshot from Gallery instead.
+
+Text, links and images can also be sent through Android's **Share with Hermes**
+target. The preview always appears before sending. Hermes' native session API
+and existing server-side image-analysis tools handle the attachment. Agenda and
+email access remain on the server.
 
 ## Build and test
 

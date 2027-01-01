@@ -15,7 +15,7 @@ class ExecutionLedger(private val store: ReceiptStore) {
     @Synchronized fun reserve(origin: String, requestId: String): Boolean {
         val key = "$origin|$requestId"
         if (store.read(key) != null) return false
-        store.write(key, AndroidToolResult("unknown", "Execution may have been interrupted; check clock before retrying"))
+        store.write(key, AndroidToolResult("unknown", "Execution may have been interrupted; check the phone before retrying"))
         return true
     }
 

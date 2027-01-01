@@ -2,54 +2,234 @@ package dk.foss.jarvis.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import dk.foss.jarvis.R
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
+import dk.foss.jarvis.sharing.*
 
-/** Small transient assistant surface, not a chat/history application. */
-@OptIn(ExperimentalMaterial3Api::class)
+/** Transient assistant window; the launcher remains the configuration entry point. */
 @Composable
-fun ConversationScreen(vm: ConversationViewModel, onExit: () -> Unit) {
+fun ConversationScreen(vm: ConversationViewModel, onExit: () -> Unit, invocationKey: Int = 0) {
     val state by vm.state
     val transcript by vm.transcript
     val reply by vm.reply
     val error by vm.error
     val hint by vm.hint
+    val toolLabel by vm.toolLabel
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val context = LocalContext.current
+    var workspace by remember { mutableStateOf<SharedContent?>(null) }
+    var pendingVoice by remember { mutableStateOf<(() -> Unit)?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        if (allowed) vm.startListening() else vm.hint.value = "Microphone permission is required for voice input."
+        val action = pendingVoice; pendingVoice = null
+        if (allowed) (action ?: vm::startListening).invoke() else vm.hint.value = "Microphone permission is required for voice input."
     }
-    LaunchedEffect(Unit) { vm.resetView(); permission.launch(android.Manifest.permission.RECORD_AUDIO) }
+    fun requestVoice(action: () -> Unit = vm::startListening) {
+        if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
+        else { pendingVoice = action; permission.launch(android.Manifest.permission.RECORD_AUDIO) }
+    }
+    LaunchedEffect(invocationKey) {
+        vm.resetView()
+        val incoming = AssistantContentStore.current()?.takeIf { it.incoming }
+        if (incoming != null) workspace = incoming else requestVoice()
+    }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) vm.stopAll() }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); vm.stopAll() }
     }
-    Scaffold(topBar = { TopAppBar(title = { Text("Hermes assistant") },
-        actions = { TextButton(onClick = onExit) { Text("Close") } }) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(when (state) {
-                ConvState.Idle -> "Ready"
-                ConvState.Listening -> "Listening..."
-                ConvState.Thinking -> "Working..."
-                ConvState.Speaking -> "Speaking..."
-            }, style = MaterialTheme.typography.headlineSmall)
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            hint?.let { Text(it) }
-            if (transcript.isNotBlank()) Text(transcript, style = MaterialTheme.typography.bodyLarge)
-            if (reply.isNotBlank()) Text(reply, style = MaterialTheme.typography.bodyLarge)
-            Button(onClick = {
-                if (state == ConvState.Idle) permission.launch(android.Manifest.permission.RECORD_AUDIO)
-                else vm.onMicTap()
-            }) { Text(if (state == ConvState.Idle) "Talk" else "Interrupt") }
+    AssistantBubble(
+        state = state, transcript = transcript, reply = reply,
+        error = error, hint = hint, toolLabel = toolLabel,
+        onMic = {
+            if (state == ConvState.Idle) requestVoice()
+            else vm.onMicTap()
+        },
+        onStop = vm::stopAll, onSend = vm::sendText, onExit = onExit,
+        onScreen = {
+            vm.stopAll()
+            val screen = AssistantContentStore.current()
+            if (screen != null) workspace = screen
+            else vm.hint.value = "Android did not provide a screenshot. Enable screen context for your default assistant, or share a screenshot from Gallery."
+        },
+    )
+    workspace?.let { content ->
+        ShareWorkspace(content, onDismiss = { workspace = null; AssistantContentStore.clear() }) { question, text, image, voice ->
+            workspace = null
+            AssistantContentStore.clear()
+            if (voice) requestVoice { vm.shareContent(question, text, image, true) }
+            else vm.shareContent(question, text, image, false)
+        }
+    }
+}
+
+/** Presentation separated from the microphone and server for previewing and UI tests. */
+@Composable
+fun AssistantBubble(
+    state: ConvState,
+    transcript: String = "",
+    reply: String = "",
+    error: String? = null,
+    hint: String? = null,
+    toolLabel: String? = null,
+    onMic: () -> Unit,
+    onStop: () -> Unit,
+    onSend: (String) -> Unit,
+    onExit: () -> Unit,
+    onScreen: () -> Unit = {},
+) {
+    var typing by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val responseScroll = rememberScrollState()
+    var entered by remember { mutableStateOf(false) }
+    val entrance by animateFloatAsState(if (entered) 1f else 0f, tween(220), label = "bubble entrance")
+    val micColor by animateColorAsState(
+        if (state == ConvState.Listening) JarvisColors.Blue else Color(0xFF29344F),
+        tween(180), label = "microphone state",
+    )
+    val hasContent = transcript.isNotBlank() || reply.isNotBlank() || error != null || hint != null || toolLabel != null
+    LaunchedEffect(Unit) { entered = true }
+    LaunchedEffect(typing) { if (typing) focus.requestFocus() }
+    LaunchedEffect(reply, transcript) { responseScroll.animateScrollTo(responseScroll.maxValue) }
+    val send = {
+        val text = draft.trim()
+        if (text.isNotEmpty()) {
+            draft = ""
+            keyboard?.hide()
+            typing = false
+            onSend(text)
+        }
+    }
+    Box(
+        Modifier.fillMaxWidth().navigationBarsPadding().imePadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Surface(
+            color = Color(0xFF1B1D20), contentColor = Color.White,
+            shape = RoundedCornerShape(32.dp), shadowElevation = 12.dp,
+            modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth()
+                .graphicsLayer { alpha = entrance; translationY = (1f - entrance) * 24.dp.toPx() }
+                .testTag("assistant_bubble"),
+        ) {
+            Column(Modifier.wrapContentHeight(unbounded = true)) {
+                if (hasContent) {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = screenHeight * .38f)
+                            .verticalScroll(responseScroll).padding(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 8.dp)
+                            .testTag("assistant_response"),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (transcript.isNotBlank()) Text(transcript, color = Color(0xFFB7BAC2), style = MaterialTheme.typography.bodyMedium)
+                        if (reply.isNotBlank()) Text(reply, style = MaterialTheme.typography.bodyLarge)
+                        toolLabel?.let { Text(it, color = JarvisColors.AccentText, style = MaterialTheme.typography.bodySmall) }
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+                        hint?.let { Text(it, color = Color(0xFFB7BAC2), style = MaterialTheme.typography.bodyMedium) }
+                    }
+                }
+                if (state == ConvState.Thinking) {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp).height(2.dp),
+                        color = JarvisColors.AccentText, trackColor = Color.Transparent,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 76.dp).padding(horizontal = 10.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = {
+                        if (typing) { typing = false; keyboard?.hide(); onMic() }
+                        else { onStop(); typing = true }
+                    }) {
+                        Icon(painterResource(if (typing) R.drawable.ic_assistant_mic else R.drawable.ic_assistant_keyboard),
+                            contentDescription = if (typing) "Switch to voice" else "Type a message", tint = Color(0xFFB7BAC2))
+                    }
+                    if (typing) {
+                        BasicTextField(
+                            value = draft, onValueChange = { draft = it }, singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),
+                            cursorBrush = SolidColor(JarvisColors.AccentText),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { send() }),
+                            modifier = Modifier.weight(1f).focusRequester(focus).testTag("assistant_input"),
+                            decorationBox = { input ->
+                                Box { if (draft.isEmpty()) Text("Ask Hermes", color = Color(0xFFB7BAC2)); input() }
+                            },
+                        )
+                    } else {
+                        Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                            Text(when (state) {
+                                ConvState.Idle -> "Ask Hermes"
+                                ConvState.Listening -> "Listening..."
+                                ConvState.Thinking -> "Working..."
+                                ConvState.Speaking -> "Speaking..."
+                            }, style = MaterialTheme.typography.titleLarge)
+                        }
+                    }
+                    if (!typing) TextButton(onClick = onScreen, modifier = Modifier.testTag("share_screen")) { Text("Screen") }
+                    FilledIconButton(
+                        onClick = {
+                            if (typing) send()
+                            else if (state == ConvState.Thinking || state == ConvState.Speaking) onStop()
+                            else onMic()
+                        },
+                        enabled = !typing || draft.isNotBlank(),
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = micColor, contentColor = Color.White),
+                        modifier = Modifier.size(52.dp),
+                    ) {
+                        val busy = state == ConvState.Thinking || state == ConvState.Speaking
+                        Icon(painterResource(when {
+                            typing -> R.drawable.ic_assistant_send
+                            busy -> R.drawable.ic_assistant_stop
+                            else -> R.drawable.ic_assistant_mic
+                        }), contentDescription = when {
+                            typing -> "Send message"
+                            busy -> "Stop response"
+                            state == ConvState.Listening -> "Stop listening"
+                            else -> "Start listening"
+                        }, modifier = Modifier.size(26.dp))
+                    }
+                    IconButton(onClick = onExit) {
+                        Icon(painterResource(R.drawable.ic_assistant_close), contentDescription = "Close assistant",
+                            tint = Color(0xFFB7BAC2), modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
         }
     }
 }

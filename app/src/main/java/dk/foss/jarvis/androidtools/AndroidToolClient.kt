@@ -17,6 +17,14 @@ class AndroidToolClient(private val baseUrl: String, private val apiKey: String)
     private val transport = Http.base.newBuilder().callTimeout(10, TimeUnit.SECONDS).build()
     suspend fun register(label: String): JsonObject = call("device.register", buildJsonObject { put("label", label) })
 
+    suspend fun syncApps(device: AndroidToolRegistration, apps: List<LaunchableApp>) {
+        call("device.apps", credentials(device) {
+            put("apps", buildJsonArray {
+                apps.forEach { add(buildJsonObject { put("package_name", it.package_name); put("label", it.label) }) }
+            })
+        })
+    }
+
     suspend fun poll(device: AndroidToolRegistration, sessionId: String): AndroidToolRequest? {
         val result = call("device.poll", credentials(device) { put("session_id", sessionId) })
         return result["request"]?.takeUnless { it is JsonNull }?.let {

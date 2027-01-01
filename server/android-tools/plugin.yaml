@@ -1,7 +1,11 @@
 name: android-tools
 version: 0.1.0
-description: Foreground, session-scoped Android clock tools with on-phone confirmation.
+description: Foreground, session-scoped Android clock, app and media tools with on-phone confirmation.
 provides_tools:
+  - android_list_apps
+  - android_media_control
+  - android_open_app
   - android_open_clock
   - android_set_alarm
+  - android_set_media_volume
   - android_start_timer

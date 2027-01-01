@@ -26,13 +26,10 @@ import android.speech.SpeechRecognizer
 class SpeechInput(private val context: Context) : VoiceRecognizer {
 
     private var recognizer: SpeechRecognizer? = null
-    private var current: VoiceRecognizer.Listener? = null
+    private val requests = RecognitionRequests()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var useSystemRecognizer = false
     private var usingOnDevice = false
-    private var languageTag: String? = null
-    private var generation = 0
-    private var request = 0
 
     override fun isAvailable(): Boolean = runCatching {
         SpeechRecognizer.isRecognitionAvailable(context)
@@ -43,9 +40,9 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
         if (recognizer == null) runCatching { createRecognizer() }
     }
 
-    private fun recognitionListener(instance: Int) = object : RecognitionListener {
+    private fun recognitionListener(token: Any, languageTag: String?, listener: VoiceRecognizer.Listener) = object : RecognitionListener {
         private val active: VoiceRecognizer.Listener?
-            get() = if (instance == generation) current else null
+            get() = listener.takeIf { requests.owns(token) }
         override fun onReadyForSpeech(params: Bundle?) { active?.onReady() }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
@@ -53,32 +50,26 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
         override fun onEndOfSpeech() { active?.onEnd() }
 
         override fun onError(error: Int) {
-            if (instance != generation) return
+            if (!requests.finish(token)) return
             if (usingOnDevice && (error == 12 || error == 13)) {
                 // Availability of the engine does not imply support for its current language.
                 // Invalidate this engine before destroying it: late callbacks must be ignored.
                 useSystemRecognizer = true
-                generation++
-                val pendingRequest = request
-                val listener = current
-                runCatching { recognizer?.destroy() }
-                recognizer = null
+                discardRecognizer()
+                val retry = requests.begin(::discardRecognizer)
                 mainHandler.post {
-                    if (listener != null && current === listener && request == pendingRequest) {
-                        start(languageTag, listener)
-                    }
+                    if (requests.finish(retry)) start(languageTag, listener)
                 }
                 return
             }
             if (error == ERROR_SERVER_DISCONNECTED) {
-                runCatching { recognizer?.destroy() }
-                recognizer = null
+                discardRecognizer()
             }
             val transient = error == SpeechRecognizer.ERROR_AUDIO ||
                 error == SpeechRecognizer.ERROR_CLIENT ||
                 error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY ||
                 error == ERROR_SERVER_DISCONNECTED
-            active?.onError(errorText(error), transient)
+            listener.onError(errorText(error), transient)
         }
 
         override fun onResults(results: Bundle?) {
@@ -86,7 +77,7 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 ?.firstOrNull()
                 .orEmpty()
-            active?.onFinal(text)
+            if (requests.finish(token)) listener.onFinal(text)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -101,30 +92,35 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
     }
 
     override fun start(languageTag: String?, listener: VoiceRecognizer.Listener) {
-        request++
-        this.languageTag = languageTag
-        current = listener
+        val token = requests.begin(::discardRecognizer)
         val sr = recognizer ?: createRecognizer() ?: run {
+            requests.finish(token)
             listener.onError("Speech recognition unavailable", transient = false)
             return
         }
-        runCatching { sr.cancel() }
-        runCatching { sr.startListening(buildIntent(languageTag)) }
-            .onFailure { listener.onError(it.message ?: "Could not start recognition", transient = true) }
+        runCatching {
+            sr.setRecognitionListener(recognitionListener(token, languageTag, listener))
+            sr.startListening(buildIntent(languageTag))
+        }.onFailure {
+            if (requests.finish(token)) {
+                discardRecognizer()
+                listener.onError(it.message ?: "Could not start recognition", transient = true)
+            }
+        }
     }
 
-    override fun stop() {
-        request++
-        current = null
-        runCatching { recognizer?.cancel() }
-    }
+    override fun stop() = requests.stop(::discardRecognizer)
 
     override fun release() {
-        request++
-        generation++
-        current = null
-        runCatching { recognizer?.destroy() }
+        stop()
+        discardRecognizer()
+    }
+
+    // Destroy interrupts recognition and isolates late provider callbacks from the next engine.
+    private fun discardRecognizer() {
+        val old = recognizer
         recognizer = null
+        runCatching { old?.destroy() }
     }
 
     private fun createRecognizer(): SpeechRecognizer? {
@@ -137,7 +133,6 @@ class SpeechInput(private val context: Context) : VoiceRecognizer {
                 runCatching { SpeechRecognizer.createOnDeviceSpeechRecognizer(context) }
                     .getOrNull()?.also { usingOnDevice = true }
             } else null) ?: SpeechRecognizer.createSpeechRecognizer(context)
-            sr.setRecognitionListener(recognitionListener(++generation))
             recognizer = sr
             sr
         }.getOrElse { throwable ->

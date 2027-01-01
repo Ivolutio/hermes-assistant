@@ -5,6 +5,10 @@ import android.content.Intent
 import android.os.Bundle
 import android.service.voice.VoiceInteractionSession
 import android.util.Log
+import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
+import dk.foss.jarvis.sharing.AssistantContentStore
 import dk.foss.jarvis.AssistantActivity
 
 /**
@@ -13,6 +17,10 @@ import dk.foss.jarvis.AssistantActivity
  * conversation activity through the assistant API.
  */
 class JarvisInteractionSession(context: Context) : VoiceInteractionSession(context) {
+    private val main = Handler(Looper.getMainLooper())
+    private var captureToken = 0L
+    private var launchPending = false
+    private val launch = Runnable { launchAssistant() }
 
     override fun onCreate() {
         super.onCreate()
@@ -22,7 +30,24 @@ class JarvisInteractionSession(context: Context) : VoiceInteractionSession(conte
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
-        Log.d(TAG, "onShow flags=$showFlags — launching AssistantActivity")
+        main.removeCallbacks(launch)
+        captureToken = AssistantContentStore.begin()
+        launchPending = true
+        // Let Android supply the ORIGINAL screen before opening our overlay.
+        if (showFlags and SHOW_WITH_SCREENSHOT != 0) main.postDelayed(launch, 600)
+        else launchAssistant()
+    }
+
+    override fun onHandleScreenshot(screenshot: Bitmap?) {
+        super.onHandleScreenshot(screenshot)
+        AssistantContentStore.screenshot(captureToken, screenshot)
+        if (launchPending) { main.removeCallbacks(launch); launchAssistant() }
+    }
+
+    private fun launchAssistant() {
+        if (!launchPending) return
+        launchPending = false
+        Log.d(TAG, "Launching AssistantActivity")
         val intent = Intent(context, AssistantActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -36,6 +61,12 @@ class JarvisInteractionSession(context: Context) : VoiceInteractionSession(conte
             Log.e(TAG, "startAssistantActivity failed", e)
         }
         hide()
+    }
+
+    override fun onDestroy() {
+        main.removeCallbacks(launch)
+        launchPending = false
+        super.onDestroy()
     }
 
     private companion object {

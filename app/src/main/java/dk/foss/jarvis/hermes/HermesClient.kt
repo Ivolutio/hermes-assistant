@@ -210,10 +210,10 @@ class HermesClient(
         }
     }
 
-    fun streamSessionTurn(sessionId: String, message: String, cb: StreamCallbacks): EventSource {
+    fun streamSessionTurn(sessionId: String, message: String, cb: StreamCallbacks, imageDataUrl: String? = null): EventSource {
         getGate().validate(baseUrl)
         E2eLog.log("chat transport=SESSIONS sid=$sessionId endpoint=POST /api/sessions/$sessionId/chat/stream")
-        val body = HermesJson.encodeToString(SessionTurnRequest.serializer(), SessionTurnRequest(message))
+        val body = sessionTurnBody(message, imageDataUrl)
         val builder = Request.Builder().url("$baseUrl/api/sessions/$sessionId/chat/stream")
             .addHeader("Authorization", "Bearer $apiKey").addHeader("Accept", "text/event-stream")
             .post(body.toRequestBody(JSON_MEDIA))
@@ -259,16 +259,16 @@ class HermesClient(
         return EventSources.createFactory(Http.streaming).newEventSource(builder.build(), listener)
     }
 
-    suspend fun sendSessionTurn(sessionId: String, message: String): Result<SessionTurnResult> = withContext(Dispatchers.IO) {
+    suspend fun sendSessionTurn(sessionId: String, message: String, imageDataUrl: String? = null): Result<SessionTurnResult> = withContext(Dispatchers.IO) {
         runCatching {
             getGate().validate(baseUrl)
             E2eLog.log("chat transport=SESSIONS sid=$sessionId endpoint=POST /api/sessions/$sessionId/chat")
-            val body = HermesJson.encodeToString(SessionTurnRequest.serializer(), SessionTurnRequest(message))
+            val body = sessionTurnBody(message, imageDataUrl)
             val req = Request.Builder().url("$baseUrl/api/sessions/$sessionId/chat").addHeader("Authorization", "Bearer $apiKey")
                 .addHeader("Content-Type", "application/json; charset=utf-8").post(body.toRequestBody(JSON_MEDIA)).build()
             Http.base.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty(); if (!resp.isSuccessful) throw httpError(resp.code, text, resp.message)
-                val result = HermesJson.decodeFromString(SessionTurnResult.serializer(), text)
+                val result = decodeSessionTurnResult(text)
                 if (result.text == null) throw RuntimeException(text.take(200))
                 E2eLog.log("sendSessionTurn resp route=${result.runtime?.route_source} model=${result.runtime?.model}")
                 result

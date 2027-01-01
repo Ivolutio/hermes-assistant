@@ -38,7 +38,23 @@ class AndroidToolsViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var lastResult by mutableStateOf<String?>(null)
         private set
+    private fun readApprovals() = ActionCategory.values().filter { prefs.getBoolean("allow_${it.name}", false) }.toSet()
+    var approvals by mutableStateOf(readApprovals())
+        private set
+
+    fun setApproval(category: ActionCategory, allow: Boolean) {
+        if (enabled) prefs.edit().putBoolean("allow_${category.name}", allow).apply()
+    }
+
+    fun countApps() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) { AndroidLaunchableApps.scan(getApplication()).size }
+            lastResult = "$count launchable apps"
+        }
+    }
+
     private val preferenceListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key?.startsWith("allow_") == true) approvals = readApprovals()
         if (key == "enabled") {
             enabled = prefs.getBoolean("enabled", false)
             if (!enabled) answer(false)
@@ -81,6 +97,8 @@ class AndroidToolsViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Called only by repeatOnLifecycle(RESUMED); no worker, service or background polling. */
     suspend fun runForeground(activity: ComponentActivity) {
+        var catalogScope: Pair<AndroidToolRegistration, String>? = null
+        var nextScan = 0L
         try {
             while (currentCoroutineContext().isActive) {
                 if (!enabled || pending != null) { delay(1000); continue }
@@ -98,8 +116,17 @@ class AndroidToolsViewModel(app: Application) : AndroidViewModel(app) {
                             secure.saveAndroidToolRegistration(HermesJson.encodeToString(AndroidToolRegistration.serializer(), device))
                         }
                     }
-                    val request = client.poll(device, repo.sessionId.orEmpty())
-                    status = if (repo.sessionId == null) "Connected — start a chat to use Hermes tools" else "Connected — requests need your confirmation"
+                    val session = repo.sessionId.orEmpty()
+                    val scope = device to session
+                    if (scope != catalogScope || android.os.SystemClock.elapsedRealtime() >= nextScan) {
+                        val apps = withContext(Dispatchers.IO) { AndroidLaunchableApps.scan(activity) }
+                        if (!enabled) continue
+                        client.syncApps(device, apps)
+                        catalogScope = scope
+                        nextScan = android.os.SystemClock.elapsedRealtime() + 60_000
+                    }
+                    val request = client.poll(device, session)
+                    status = if (repo.sessionId == null) "Connected — start a chat to use Hermes tools" else "Connected — Android tools ready"
                     if (request != null) {
                         val receipt = execute(activity, request, origin, client, device)
                         // Persisted locally before this ACK. A failed ACK is retried by re-polling,
@@ -142,20 +169,15 @@ class AndroidToolsViewModel(app: Application) : AndroidViewModel(app) {
         catch (_: Exception) { return AndroidToolResult("denied", "Invalid, expired or stale Android tool request") }
         // A second source (e.g. a local test) must not replace a waiting remote prompt.
         if (pending != null) return AndroidToolResult("denied", "Another request is waiting for confirmation")
-        val reply = CompletableDeferred<Boolean>()
-        decision = reply
-        pending = ToolConfirmation(request, command)
-        val allowed = try {
-            withTimeoutOrNull((request.expires_at - System.currentTimeMillis()).coerceAtLeast(1)) { reply.await() } == true
-        } finally {
-            if (decision === reply) { decision = null; pending = null }
-        }
+        val bypass = enabled && !local && command.category in approvals
+        val allowed = bypass || confirm(request, command)
         val result: AndroidToolResult
         if (!allowed) {
             result = AndroidToolResult("denied", "Request declined or confirmation expired")
         } else {
             // Revalidate after the user's decision AND after the asynchronous server claim.
             suspend fun stillAllowed(): Boolean {
+                if (bypass && command.category !in approvals) return false
                 if (!enabled || !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return false
                 if (!local) {
                     val current = settings.settings.first()
@@ -178,10 +200,22 @@ class AndroidToolsViewModel(app: Application) : AndroidViewModel(app) {
         return result
     }
 
+    private suspend fun confirm(request: AndroidToolRequest, command: ClockCommand): Boolean {
+        val reply = CompletableDeferred<Boolean>()
+        decision = reply
+        pending = ToolConfirmation(request, command)
+        return try {
+            withTimeoutOrNull((request.expires_at - System.currentTimeMillis()).coerceAtLeast(1)) { reply.await() } == true
+        } finally {
+            if (decision === reply) { decision = null; pending = null }
+        }
+    }
+
     fun test(activity: ComponentActivity, tool: String) {
         if (!enabled || pending != null) return
         val args = buildJsonObject {
             when (tool) {
+                "android_media_control" -> put("action", "pause")
                 "android_start_timer" -> { put("seconds", 30); put("label", "Hermes test") }
                 "android_set_alarm" -> {
                     val next = Calendar.getInstance().apply { add(Calendar.MINUTE, 2) }
@@ -207,7 +241,7 @@ class AndroidToolsViewModel(app: Application) : AndroidViewModel(app) {
                     override fun read(key: String) = store.getString(key, null)?.let {
                         // A corrupt receipt must fail closed, never become a permission to replay.
                         runCatching { HermesJson.decodeFromString(AndroidToolResult.serializer(), it) }
-                            .getOrElse { AndroidToolResult("unknown", "Receipt unreadable; check clock before retrying") }
+                            .getOrElse { AndroidToolResult("unknown", "Receipt unreadable; check the phone before retrying") }
                     }
                     override fun write(key: String, result: AndroidToolResult) {
                         check(store.edit().putString(key, HermesJson.encodeToString(AndroidToolResult.serializer(), result)).commit())

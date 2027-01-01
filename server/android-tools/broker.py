@@ -3,16 +3,27 @@
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import sqlite3
 import time
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
 TTL_MS = 45_000
 PRESENCE_MS = 8_000
-TOOLS = {"android_start_timer", "android_set_alarm", "android_open_clock"}
+PACKAGE_PATTERN = r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$"
+MEDIA_ACTIONS = ("play", "pause", "next", "previous", "stop")
+COMMAND_ARGS = {
+    "android_start_timer": {"seconds", "label"},
+    "android_set_alarm": {"hour", "minute", "label"},
+    "android_open_clock": set(),
+    "android_open_app": {"package_name"},
+    "android_media_control": {"action"},
+    "android_set_media_volume": {"percent"},
+}
 STATUSES = {"dispatched", "failed", "denied", "expired", "unknown"}
 
 
@@ -34,19 +45,29 @@ def integer(value, low, high):
     return value
 
 
+def package_name(value):
+    if not isinstance(value, str) or len(value) > 255 or not re.fullmatch(PACKAGE_PATTERN, value):
+        raise Refused("invalid_arguments")
+    return value
+
+
 def validate(tool, args):
-    if tool not in TOOLS or not isinstance(args, dict):
+    if tool not in COMMAND_ARGS or not isinstance(args, dict):
         raise Refused("unsupported_tool")
-    allowed = {"android_start_timer": {"seconds", "label"},
-               "android_set_alarm": {"hour", "minute", "label"}, "android_open_clock": set()}[tool]
-    if args.keys() - allowed:
+    if args.keys() - COMMAND_ARGS[tool]:
         raise Refused("invalid_arguments")
     if tool == "android_start_timer":
         integer(args.get("seconds"), 1, 86400)
     if tool == "android_set_alarm":
         integer(args.get("hour"), 0, 23)
         integer(args.get("minute"), 0, 59)
-    if tool != "android_open_clock":
+    if tool == "android_open_app":
+        package_name(args.get("package_name"))
+    if tool == "android_media_control" and args.get("action") not in MEDIA_ACTIONS:
+        raise Refused("invalid_arguments")
+    if tool == "android_set_media_volume":
+        integer(args.get("percent"), 0, 100)
+    if "label" in COMMAND_ARGS[tool]:
         checked_text(args.get("label", ""))
     return dict(args)
 
@@ -61,6 +82,10 @@ class Broker:
                 CREATE TABLE IF NOT EXISTS devices (
                     id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, label TEXT NOT NULL,
                     session_id TEXT NOT NULL DEFAULT '', seen INTEGER NOT NULL);
+                CREATE TABLE IF NOT EXISTS apps (
+                    device_id TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+                    package_name TEXT NOT NULL, label TEXT NOT NULL,
+                    PRIMARY KEY(device_id, package_name));
                 CREATE TABLE IF NOT EXISTS commands (
                     id TEXT PRIMARY KEY, device_id TEXT NOT NULL, session_id TEXT NOT NULL,
                     tool TEXT NOT NULL, arguments TEXT NOT NULL, expires_at INTEGER NOT NULL,
@@ -74,6 +99,7 @@ class Broker:
         db.row_factory = sqlite3.Row
         try:
             # Serializes select+claim across HTTP and tool-handler threads/processes.
+            db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
             yield db
             db.commit()
@@ -125,16 +151,50 @@ class Broker:
             return {"request": {k: row[k] for k in ("id", "session_id", "tool", "expires_at")} |
                     {"arguments": json.loads(row["arguments"])}}
 
-    def enqueue(self, session_id, tool, args):
-        args = validate(tool, args)
+    def replace_apps(self, device_id, secret, apps):
+        with self.db() as db:
+            self.authenticate(db, device_id, secret)
+            if not isinstance(apps, list) or len(apps) > 1000:
+                raise Refused("invalid_arguments")
+            catalog = {}
+            for app in apps:
+                if not isinstance(app, dict) or set(app) != {"package_name", "label"}:
+                    raise Refused("invalid_arguments")
+                package = package_name(app["package_name"])
+                label = checked_text(app["label"], 160)
+                if package in catalog or any(unicodedata.category(c) in {"Cc", "Cs"} for c in label):
+                    raise Refused("invalid_arguments")
+                catalog[package] = label
+            db.execute("DELETE FROM apps WHERE device_id=?", (device_id,))
+            db.executemany("INSERT INTO apps(device_id,package_name,label) VALUES(?,?,?)",
+                           ((device_id, package, label) for package, label in catalog.items()))
+        return {"accepted": True}
+
+    def session_device(self, db, session_id):
         if not session_id:
             raise Refused("chat_session_required")
+        devices = db.execute("SELECT id FROM devices WHERE session_id=? AND seen>?",
+                             (session_id, self.clock() - PRESENCE_MS)).fetchall()
+        if len(devices) != 1:
+            raise Refused("phone_not_connected" if not devices else "multiple_phones_in_session")
+        return devices[0]["id"]
+
+    def list_apps(self, session_id):
         with self.db() as db:
-            devices = db.execute("SELECT id FROM devices WHERE session_id=? AND seen>?",
-                                 (session_id, self.clock() - PRESENCE_MS)).fetchall()
-            if len(devices) != 1:
-                raise Refused("phone_not_connected" if not devices else "multiple_phones_in_session")
-            device_id = devices[0]["id"]
+            device_id = self.session_device(db, session_id)
+            rows = db.execute("SELECT package_name,label FROM apps WHERE device_id=? ORDER BY label,package_name",
+                              (device_id,))
+            return {"apps": [dict(row) for row in rows]}
+
+    def enqueue(self, session_id, tool, args):
+        args = validate(tool, args)
+        with self.db() as db:
+            device_id = self.session_device(db, session_id)
+            if tool == "android_open_app" and not db.execute(
+                "SELECT 1 FROM apps WHERE device_id=? AND package_name=?",
+                (device_id, args["package_name"]),
+            ).fetchone():
+                raise Refused("package_not_in_catalog")
             if db.execute("SELECT 1 FROM commands WHERE device_id=? AND result IS NULL AND expires_at>?",
                           (device_id, self.clock())).fetchone():
                 raise Refused("phone_busy")
@@ -214,6 +274,10 @@ class Broker:
         op = body.get("type")
         if op == "device.register":
             return self.register(body.get("label"))
+        if op == "device.apps":
+            if set(body) != {"type", "protocol_version", "device_id", "device_secret", "apps"}:
+                raise Refused("invalid_arguments")
+            return self.replace_apps(body["device_id"], body["device_secret"], body["apps"])
         if op == "device.poll":
             return self.poll(body.get("device_id"), body.get("device_secret"), body.get("session_id", ""))
         if op == "tool.claim":

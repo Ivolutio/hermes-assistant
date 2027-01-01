@@ -34,12 +34,40 @@ is **resumed**. Nothing runs as an always-on microphone or background tool execu
 | `android_start_timer` | `seconds` (1–86400), optional `label` | `AlarmClock.ACTION_SET_TIMER` |
 | `android_set_alarm` | `hour` (0–23), `minute` (0–59), optional `label` | `AlarmClock.ACTION_SET_ALARM`, phone's local time |
 | `android_open_clock` | none | `AlarmClock.ACTION_SHOW_ALARMS` |
+| `android_list_apps` | none | Current phone's launcher catalog |
+| `android_open_app` | `package_name` from catalog | Fresh locally resolved launcher Intent |
+| `android_media_control` | `action`: play/pause/next/previous/stop | Android media keys |
+| `android_set_media_volume` | `percent` (0–100) | Android media stream volume |
 
-Each action requires **Allow once** on the unlocked phone. No arbitrary Intent,
-URI, component, application package, shell command or accessibility automation is
-accepted. Result `dispatched` means Android accepted the hand-off to a clock app;
+Each action defaults to **Allow once** on the unlocked phone. The configuration
+screen can persistently allow clock, app-opening and media categories separately.
+These switches do not bypass unlock, foreground, session, expiry or replay checks.
+Local action tests still require confirmation. Reading the launcher catalog has
+no action prompt; enabling Android tools explicitly allows that catalog to be
+shared with the configured server. It refreshes on foreground/session changes and
+every 60 seconds while active. App labels are data; ambiguous app names must be clarified.
+
+No arbitrary Intent, URI, component, non-catalog package, shell command or
+accessibility automation is accepted. Result `dispatched` means Android accepted the hand-off;
 it does **not** prove that the timer is running or that an alarm is scheduled.
 `unknown` must never be treated as a reason to retry automatically.
+
+The authenticated `device.apps` RPC atomically replaces a device's bounded app
+catalog (up to 1,000 launchable packages). It permits a 128 KiB body; other RPC
+operations keep their 8 KiB limit. Catalogs are device-scoped and removed on
+revocation/stale cleanup. Model calls can only read the single recently polling
+phone bound to that exact session. App opening revalidates the package against
+the phone's fresh launcher catalog immediately before execution.
+
+The assistant **Screen** action and Android share target support previewing text
+and images, selecting a region with adjustable 0–25% context margin, and an
+explicit typed/spoken question. Images use a native multimodal `message` array
+in the existing session chat API, including its single safe missing-session
+recovery. Local history stores text only, never image base64. Image inputs are
+bounded before decoding, encoded to JPEG at up to 1600 pixels on the longest
+edge, and uploaded only after the user chooses an ask action. Android's secure
+window and assistant screen-context restrictions remain in effect. There is no
+MediaProjection service or notification listener.
 
 ## Try the APK without installing a server plugin
 

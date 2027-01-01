@@ -3,10 +3,15 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
 
     <!-- Discover the installed speech providers under Android package visibility. -->
     <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
@@ -43,9 +48,19 @@
             android:exported="false"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
-            android:theme="@style/Theme.Jarvis" />
+            android:theme="@style/Theme.Jarvis.AssistantOverlay" />
 
         <!-- Digital assistant integration -->
+        <activity android:name=".sharing.ShareReceiverActivity" android:exported="true"
+            android:label="Share with Hermes" android:theme="@style/Theme.Jarvis.AssistantOverlay">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".assist.JarvisInteractionService"
             android:exported="true"

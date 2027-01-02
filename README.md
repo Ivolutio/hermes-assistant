@@ -51,15 +51,20 @@ are never automatically replayed.
 
 ## Discuss screen content
 
-Use **Screen** in the assistant bubble, drag around a region and adjust its
-context margin (12% by default). Preview the crop, then type a question, choose
-**Ask by voice**, or **Send to Hermes**. Only this explicit action uploads the
-selected image. Screenshots remain in app memory, not local conversation files.
+The assistant opens a drawing surface over the screen image. Draw around anything:
+lifting your finger immediately sends the bounding rectangle of the whole stroke,
+with 12% context margin. A closed circle still produces a rectangle. The screen
+outline icon sends the entire image. There is no second crop/editor dialog.
+The response returns to the compact bubble; **Ask a follow-up**, the microphone
+and keyboard continue the same image conversation without resending the image.
+Opening the assistant alone never uploads an image. Screenshots remain in app
+memory, not local conversation files.
 Android may withhold screen context for secure apps or assistant privacy settings;
 in that case, share a screenshot from Gallery instead.
 
 Text, links and images can also be sent through Android's **Share with Hermes**
-target. The preview always appears before sending. Hermes' native session API
+target. Shared images use the same direct-draw/whole-image flow; shared text keeps
+its question composer. Hermes' native session API
 and existing server-side image-analysis tools handle the attachment. Agenda and
 email access remain on the server.
 

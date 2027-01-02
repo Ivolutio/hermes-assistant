@@ -1,4 +1,4 @@
-param([string]$Version = '0.5.0-phone-tools')
+param([string]$Version = '0.6.0-direct-screen')
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {

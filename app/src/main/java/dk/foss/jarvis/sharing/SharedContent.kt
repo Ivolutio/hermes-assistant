@@ -16,6 +16,7 @@ import java.nio.ByteBuffer
 import kotlin.math.roundToInt
 
 data class SharedContent(val text: String = "", val image: Bitmap? = null, val incoming: Boolean = false)
+enum class ScreenCaptureStatus { IDLE, WAITING, READY, UNAVAILABLE }
 data class SharedTurn(val text: String, val imageDataUrl: String?, val origin: String) {
     fun message(question: String): String = buildString {
         append(question.ifBlank { if (imageDataUrl != null) "Explain this image." else "Help me with this shared content." })
@@ -27,19 +28,44 @@ data class SharedTurn(val text: String, val imageDataUrl: String?, val origin: S
 object AssistantContentStore {
     private val mutable = MutableStateFlow<SharedContent?>(null)
     val content = mutable.asStateFlow()
+    private val capture = MutableStateFlow(ScreenCaptureStatus.IDLE)
+    val status = capture.asStateFlow()
     private var generation = 0L
+    val token get() = generation
+    private var explicitCapture = false
     private var openedAt = 0L
-    fun begin(): Long { generation++; openedAt = SystemClock.elapsedRealtime(); mutable.value = null; return generation }
-    fun screenshot(token: Long, bitmap: Bitmap?) {
-        if (token != generation || SystemClock.elapsedRealtime() - openedAt > 3000 || bitmap == null) return
-        mutable.value = SharedContent(image = boundedBitmap(bitmap))
+    fun begin(captureRequested: Boolean = false, explicit: Boolean = false): Long {
+        generation++
+        explicitCapture = explicit
+        openedAt = SystemClock.elapsedRealtime()
+        mutable.value = null
+        capture.value = if (captureRequested) ScreenCaptureStatus.WAITING else ScreenCaptureStatus.IDLE
+        return generation
     }
-    fun incoming(content: SharedContent) { begin(); mutable.value = content.copy(incoming = true) }
+    fun screenshot(token: Long, bitmap: Bitmap?) {
+        if (token != generation || SystemClock.elapsedRealtime() - openedAt > 10000) return
+        if (bitmap == null) { unavailable(token); return }
+        mutable.value = SharedContent(image = boundedBitmap(bitmap), incoming = explicitCapture)
+        capture.value = ScreenCaptureStatus.READY
+    }
+    fun unavailable(token: Long) {
+        if (token == generation && capture.value != ScreenCaptureStatus.READY) capture.value = ScreenCaptureStatus.UNAVAILABLE
+    }
+    fun incoming(content: SharedContent) {
+        begin()
+        mutable.value = content.copy(incoming = true)
+        capture.value = if (content.image != null) ScreenCaptureStatus.READY else ScreenCaptureStatus.IDLE
+    }
     fun current(): SharedContent? {
         if (SystemClock.elapsedRealtime() - openedAt > 120_000) clear()
         return mutable.value
     }
-    fun clear() { generation++; mutable.value = null }
+    fun clear(expectedToken: Long? = null) {
+        if (expectedToken != null && expectedToken != generation) return
+        generation++
+        mutable.value = null
+        capture.value = ScreenCaptureStatus.IDLE
+    }
 }
 
 fun boundedBitmap(bitmap: Bitmap, edge: Int = 1800): Bitmap {

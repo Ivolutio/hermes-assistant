@@ -67,4 +67,30 @@ class ShareWorkspaceTest {
         AssistantContentStore.screenshot(token, bitmap)
         assertNull(AssistantContentStore.current())
     }
+    @Test fun oldActivityCannotDiscardNewlySharedContent() {
+        val oldOwner = AssistantContentStore.begin()
+        AssistantContentStore.incoming(SharedContent(text = "A new share"))
+        AssistantContentStore.clear(oldOwner)
+        assertEquals("A new share", AssistantContentStore.current()?.text)
+        AssistantContentStore.clear()
+    }
+    @Test fun lateCaptureUpdatesTimedOutRequestAndOpensReview() {
+        val bitmap = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888)
+        val token = AssistantContentStore.begin(captureRequested = true, explicit = true)
+        assertEquals(ScreenCaptureStatus.WAITING, AssistantContentStore.status.value)
+        AssistantContentStore.unavailable(token)
+        assertEquals(ScreenCaptureStatus.UNAVAILABLE, AssistantContentStore.status.value)
+        AssistantContentStore.screenshot(token, bitmap)
+        assertEquals(ScreenCaptureStatus.READY, AssistantContentStore.status.value)
+        assertTrue(AssistantContentStore.current()!!.incoming)
+        AssistantContentStore.clear(token)
+    }
+    @Test fun olderCaptureCannotReplaceASeparateImageShare() {
+        val token = AssistantContentStore.begin(captureRequested = true, explicit = true)
+        AssistantContentStore.incoming(SharedContent(text = "Keep this share"))
+        AssistantContentStore.screenshot(token, Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888))
+        AssistantContentStore.unavailable(token)
+        assertEquals("Keep this share", AssistantContentStore.current()?.text)
+        AssistantContentStore.clear()
+    }
 }

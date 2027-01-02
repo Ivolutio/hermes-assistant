@@ -59,15 +59,27 @@ revocation/stale cleanup. Model calls can only read the single recently polling
 phone bound to that exact session. App opening revalidates the package against
 the phone's fresh launcher catalog immediately before execution.
 
-The assistant **Screen** action and Android share target support previewing text
-and images, selecting a region with adjustable 0–25% context margin, and an
-explicit typed/spoken question. Images use a native multimodal `message` array
+The assistant directly supports drawing over its screen image. Any stroke becomes
+its bounding rectangle plus 12% context margin and is sent once on finger release.
+The whole-screen icon is an explicit send action too. Tiny taps and opening the
+assistant do not send images. There is no additional crop/confirmation dialog;
+the compact answer bubble supports typed/spoken follow-up in the same session.
+Images from the Android share target use the same flow; plain shared text retains
+its question composer. Images use a native multimodal `message` array
 in the existing session chat API, including its single safe missing-session
 recovery. Local history stores text only, never image base64. Image inputs are
 bounded before decoding, encoded to JPEG at up to 1600 pixels on the longest
-edge, and uploaded only after the user chooses an ask action. Android's secure
+edge, and uploaded only after a deliberate stroke or whole-screen send action. Android's secure
 window and assistant screen-context restrictions remain in effect. There is no
 MediaProjection service or notification listener.
+
+Screenshot requests explicitly use the active voice interaction service. The
+assistant hides its own bubble while requesting a fresh frame, supports screenshots
+arriving before or after `onShow`, and accepts late frames after a bounded timeout.
+An old activity cannot clear a newer share's capture token. If Android withholds
+the screenshot, the app provides retry, assistant privacy settings and an image
+picker. Screenshot access is a user-controlled Android assistant privacy setting;
+the app never writes it itself or bypasses a protected app's screenshot policy.
 
 ## Try the APK without installing a server plugin
 

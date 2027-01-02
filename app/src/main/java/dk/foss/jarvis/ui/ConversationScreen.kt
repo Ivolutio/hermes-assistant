@@ -37,10 +37,17 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.LocalContext
 import dk.foss.jarvis.sharing.*
+import android.content.Intent
+import android.provider.Settings
+import kotlinx.coroutines.launch
 
 /** Transient assistant window; the launcher remains the configuration entry point. */
 @Composable
-fun ConversationScreen(vm: ConversationViewModel, onExit: () -> Unit, invocationKey: Int = 0) {
+fun ConversationScreen(
+    vm: ConversationViewModel, onExit: () -> Unit, invocationKey: Int = 0,
+    screenCaptureResult: Boolean = false, onCaptureScreen: () -> Boolean = { false },
+    onSelectionModeChanged: (Boolean) -> Unit = {},
+) {
     val state by vm.state
     val transcript by vm.transcript
     val reply by vm.reply
@@ -49,8 +56,28 @@ fun ConversationScreen(vm: ConversationViewModel, onExit: () -> Unit, invocation
     val toolLabel by vm.toolLabel
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
-    var workspace by remember { mutableStateOf<SharedContent?>(null) }
+    var selection by remember { mutableStateOf<SharedContent?>(null) }
+    var textWorkspace by remember { mutableStateOf<SharedContent?>(null) }
     var pendingVoice by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showScreenHelp by remember { mutableStateOf(false) }
+    var waitingForScreen by remember { mutableStateOf(false) }
+    var preparingImage by remember { mutableStateOf(false) }
+    var hasImageContext by remember { mutableStateOf(false) }
+    var selectionAttempt by remember { mutableStateOf(0) }
+    var submitJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val capturedContent by AssistantContentStore.content.collectAsState()
+    val captureStatus by AssistantContentStore.status.collectAsState()
+    val scope = rememberCoroutineScope()
+    SideEffect { onSelectionModeChanged(selection?.image != null) }
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                val image = readSharedContent(context, Intent(Intent.ACTION_SEND).setType("image/*").putExtra(Intent.EXTRA_STREAM, uri))
+                AssistantContentStore.incoming(image)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { vm.hint.value = "Unable to read that image. Choose a smaller screenshot or share it from Gallery." }
+        }
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
         val action = pendingVoice; pendingVoice = null
         if (allowed) (action ?: vm::startListening).invoke() else vm.hint.value = "Microphone permission is required for voice input."
@@ -59,34 +86,136 @@ fun ConversationScreen(vm: ConversationViewModel, onExit: () -> Unit, invocation
         if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) action()
         else { pendingVoice = action; permission.launch(android.Manifest.permission.RECORD_AUDIO) }
     }
+    fun acceptContent(content: SharedContent) {
+        waitingForScreen = false
+        showScreenHelp = false
+        vm.hint.value = null
+        if (content.image != null) {
+            if (selection?.image !== content.image) vm.stopAll()
+            selection = content
+        } else textWorkspace = content
+    }
+    fun captureScreen() {
+        vm.stopAll()
+        val enabled = runCatching { Settings.Secure.getInt(context.contentResolver, "assist_screenshot_enabled", 1) != 0 }.getOrDefault(true)
+        if (!enabled) { showScreenHelp = true; return }
+        waitingForScreen = true
+        vm.hint.value = "Capturing screen…"
+        if (!onCaptureScreen()) {
+            waitingForScreen = false
+            vm.hint.value = null
+            showScreenHelp = true
+        }
+    }
+    fun sendSelection(bounds: CropBounds?) {
+        val draft = selection ?: return
+        val source = draft.image ?: return
+        if (preparingImage) return
+        val owner = AssistantContentStore.token
+        preparingImage = true
+        vm.stopAll()
+        vm.hint.value = "Sending selection…"
+        submitJob = scope.launch {
+            try {
+                val image = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val crop = bounds?.let { android.graphics.Bitmap.createBitmap(source, it.left, it.top, it.width, it.height) } ?: source
+                    try { imageDataUrl(crop) } finally { if (crop !== source) crop.recycle() }
+                }
+                if (AssistantContentStore.token != owner) return@launch
+                selection = null
+                AssistantContentStore.clear(owner)
+                hasImageContext = true
+                vm.shareContent("Explain this image. Use image analysis tools if needed.", draft.text, image, false)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (AssistantContentStore.token == owner) {
+                    selectionAttempt++
+                    vm.hint.value = "Unable to send the selection. Draw a smaller area or try again."
+                }
+            } finally { preparingImage = false }
+        }
+    }
     LaunchedEffect(invocationKey) {
+        submitJob?.cancel()
+        preparingImage = false
+        selection = null
+        textWorkspace = null
+        showScreenHelp = false
+        waitingForScreen = false
+        hasImageContext = false
         vm.resetView()
-        val incoming = AssistantContentStore.current()?.takeIf { it.incoming }
-        if (incoming != null) workspace = incoming else requestVoice()
+        val content = AssistantContentStore.current()
+        when {
+            content != null -> acceptContent(content)
+            screenCaptureResult && captureStatus == ScreenCaptureStatus.WAITING -> {
+                waitingForScreen = true
+                vm.hint.value = "Capturing screen…"
+            }
+            screenCaptureResult -> showScreenHelp = true
+            else -> requestVoice()
+        }
+    }
+    LaunchedEffect(capturedContent, captureStatus) {
+        val content = AssistantContentStore.current()
+        if (content != null) {
+            acceptContent(content)
+        } else if (waitingForScreen && captureStatus == ScreenCaptureStatus.UNAVAILABLE) {
+            waitingForScreen = false
+            vm.hint.value = null
+            showScreenHelp = true
+        }
     }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) vm.stopAll() }
         lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer); vm.stopAll() }
+        onDispose { lifecycle.removeObserver(observer); vm.stopAll(); onSelectionModeChanged(false) }
     }
-    AssistantBubble(
-        state = state, transcript = transcript, reply = reply,
-        error = error, hint = hint, toolLabel = toolLabel,
-        onMic = {
-            if (state == ConvState.Idle) requestVoice()
-            else vm.onMicTap()
+    val bubble: @Composable () -> Unit = {
+        AssistantBubble(
+            state = state, transcript = transcript, reply = reply,
+            error = error, hint = hint, toolLabel = toolLabel,
+            followUp = hasImageContext,
+            onMic = { if (state == ConvState.Idle) requestVoice() else vm.onMicTap() },
+            onStop = vm::stopAll, onSend = vm::sendText, onExit = onExit,
+            onScreen = {
+                vm.stopAll()
+                val content = AssistantContentStore.current()
+                if (content != null) acceptContent(content) else if (!waitingForScreen) captureScreen()
+            },
+        )
+    }
+    val image = selection?.image
+    if (image != null) key(image, selectionAttempt) {
+        DirectScreenSelection(image = image, busy = preparingImage,
+            onSelection = { sendSelection(it) }, onWholeScreen = { sendSelection(null) },
+            onCancel = {
+                submitJob?.cancel()
+                selection = null
+                preparingImage = false
+                AssistantContentStore.clear()
+                vm.hint.value = null
+            }, content = bubble)
+    } else bubble()
+    if (showScreenHelp) AlertDialog(
+        onDismissRequest = { showScreenHelp = false },
+        title = { Text("Screen image unavailable") },
+        text = { Text("Allow screenshots in Android's default assistant settings, then try again from the app you want to share. Some apps block screenshots. You can also choose an image from Gallery.") },
+        confirmButton = {
+            Column {
+                TextButton(onClick = { showScreenHelp = false; captureScreen() }) { Text("Try again") }
+                TextButton(onClick = { showScreenHelp = false; imagePicker.launch("image/*") }) { Text("Choose image") }
+                TextButton(onClick = {
+                    showScreenHelp = false
+                    runCatching { context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)) }
+                        .onFailure { vm.hint.value = "Open Android Settings → Default apps → Digital assistant app to allow screenshots." }
+                }) { Text("Android settings") }
+            }
         },
-        onStop = vm::stopAll, onSend = vm::sendText, onExit = onExit,
-        onScreen = {
-            vm.stopAll()
-            val screen = AssistantContentStore.current()
-            if (screen != null) workspace = screen
-            else vm.hint.value = "Android did not provide a screenshot. Enable screen context for your default assistant, or share a screenshot from Gallery."
-        },
+        dismissButton = { TextButton(onClick = { showScreenHelp = false }) { Text("Cancel") } },
     )
-    workspace?.let { content ->
-        ShareWorkspace(content, onDismiss = { workspace = null; AssistantContentStore.clear() }) { question, text, image, voice ->
-            workspace = null
+    textWorkspace?.let { content ->
+        ShareWorkspace(content, onDismiss = { textWorkspace = null; AssistantContentStore.clear() }) { question, text, image, voice ->
+            textWorkspace = null
             AssistantContentStore.clear()
             if (voice) requestVoice { vm.shareContent(question, text, image, true) }
             else vm.shareContent(question, text, image, false)
@@ -108,6 +237,7 @@ fun AssistantBubble(
     onSend: (String) -> Unit,
     onExit: () -> Unit,
     onScreen: () -> Unit = {},
+    followUp: Boolean = false,
 ) {
     var typing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
@@ -187,13 +317,13 @@ fun AssistantBubble(
                             keyboardActions = KeyboardActions(onSend = { send() }),
                             modifier = Modifier.weight(1f).focusRequester(focus).testTag("assistant_input"),
                             decorationBox = { input ->
-                                Box { if (draft.isEmpty()) Text("Ask Hermes", color = Color(0xFFB7BAC2)); input() }
+                                Box { if (draft.isEmpty()) Text(if (followUp) "Ask a follow-up" else "Ask Hermes", color = Color(0xFFB7BAC2)); input() }
                             },
                         )
                     } else {
                         Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                             Text(when (state) {
-                                ConvState.Idle -> "Ask Hermes"
+                                ConvState.Idle -> if (followUp) "Ask a follow-up" else "Ask Hermes"
                                 ConvState.Listening -> "Listening..."
                                 ConvState.Thinking -> "Working..."
                                 ConvState.Speaking -> "Speaking..."

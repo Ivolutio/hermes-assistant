@@ -14,8 +14,8 @@ android {
         applicationId "io.github.adriaurora.hermesassistant"
         minSdk 29
         targetSdk 34
-        versionCode 11
-        versionName "0.6.1-freehand"
+        versionCode 12
+        versionName "0.6.2-selection-context"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary true

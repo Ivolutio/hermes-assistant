@@ -64,7 +64,11 @@ visible freehand ink while the finger is down. On release it briefly converts to
 its bounding rectangle plus 12% context margin and is sent once automatically.
 The whole-screen icon is an explicit send action too. Tiny taps and opening the
 assistant do not send images. There is no additional crop/confirmation dialog;
-the compact answer bubble supports typed/spoken follow-up in the same session.
+the answer bubble supports typed/spoken follow-up in the same session. The source
+screen, selected border and exact cropped-image preview remain visible after
+submission and during follow-up. The capture action is an icon, not a text button.
+The automatic image-analysis instruction is sent to Hermes but not displayed as
+the user's transcript. The top drawing instruction is also omitted.
 Images from the Android share target use the same flow; plain shared text retains
 its question composer. Images use a native multimodal `message` array
 in the existing session chat API, including its single safe missing-session
@@ -81,6 +85,12 @@ An old activity cannot clear a newer share's capture token. If Android withholds
 the screenshot, the app provides retry, assistant privacy settings and an image
 picker. Screenshot access is a user-controlled Android assistant privacy setting;
 the app never writes it itself or bypasses a protected app's screenshot policy.
+
+Automatic listening begins when the assistant opens, including its drawing mode,
+and resumes after spoken answers. It pauses for sending/thinking/speaking rather
+than recording its own TTS. Previous answer text and the selected image stay in
+view when follow-up listening starts. Closing/backgrounding the assistant still
+stops recognition; there is no background microphone or notification service.
 
 ## Try the APK without installing a server plugin
 

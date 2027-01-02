@@ -4,6 +4,7 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -31,6 +32,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
+import java.io.File
 
 /** No real phone image or external endpoint: actual drawing -> assistant -> session wire -> follow-up. */
 class DirectScreenFlowTest {
@@ -57,6 +59,7 @@ class DirectScreenFlowTest {
         }
         server.start()
         val app = instrumentation.targetContext.applicationContext as Application
+        instrumentation.uiAutomation.executeShellCommand("pm grant ${app.packageName} android.permission.RECORD_AUDIO").close()
         app.getSharedPreferences("assistant_upgrades", android.content.Context.MODE_PRIVATE).edit().putInt("toolset_revision", 2).commit()
         val base = server.url("/").toString().trimEnd('/')
         runBlocking {
@@ -67,7 +70,9 @@ class DirectScreenFlowTest {
             AssistantContentStore.incoming(SharedContent(image = Bitmap.createBitmap(200, 300, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.BLUE) }))
             vm = ViewModelProvider(models, ViewModelProvider.AndroidViewModelFactory.getInstance(app))[ConversationViewModel::class.java]
         }
-        ui.setContent { JarvisTheme { ConversationScreen(vm, {}, onSelectionModeChanged = { fullScreen = it }) } }
+    }
+    private fun show(autoListen: Boolean = false) {
+        ui.setContent { JarvisTheme { ConversationScreen(vm, {}, onSelectionModeChanged = { fullScreen = it }, autoListen = autoListen) } }
     }
     @After fun cleanup() {
         instrumentation.runOnMainSync { models.clear(); AssistantContentStore.clear() }
@@ -75,6 +80,7 @@ class DirectScreenFlowTest {
     }
 
     @Test fun drawingAutomaticallySendsOneImageAndFollowUpReusesItsSession() {
+        show()
         val canvas = ui.onNodeWithTag("direct_selection_canvas")
         canvas.assertExists()
         ui.runOnIdle { assertTrue(fullScreen); assertEquals(0, chats.size) }
@@ -91,7 +97,16 @@ class DirectScreenFlowTest {
         ui.onNodeWithText("Preview crop").assertDoesNotExist()
         ui.onAllNodes(isDialog()).assertCountEquals(0)
         ui.onNodeWithText("Ask a follow-up").assertExists()
-        ui.runOnIdle { assertFalse(fullScreen) }
+        ui.onNodeWithTag("selected_screen_context").assertExists()
+        ui.onNodeWithTag("selected_image_preview").assertIsDisplayed()
+        ui.onNodeWithText("Explain this image. Use image analysis tools if needed.").assertDoesNotExist()
+        ui.onNodeWithText("Draw to send a selection").assertDoesNotExist()
+        ui.onNodeWithText("Screen").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Capture screen").assertExists()
+        ui.runOnIdle { assertTrue("Window must not collapse after selection", fullScreen); assertEquals("", vm.transcript.value) }
+        File(instrumentation.targetContext.getExternalFilesDir(null), "selection-context.png").outputStream().use {
+            ui.onNodeWithTag("assistant_surface").captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
         val first = HermesJson.parseToJsonElement(chats[0].second).jsonObject["message"]!!.jsonArray
         assertEquals("image_url", first[1].jsonObject["type"]!!.jsonPrimitive.content)
         ui.onNodeWithContentDescription("Type a message").performClick()
@@ -100,13 +115,27 @@ class DirectScreenFlowTest {
         ui.waitUntil(10000) { chats.size == 2 && !vm.working.value }
         assertEquals(chats[0].first, chats[1].first)
         assertEquals("Tell me more about it", HermesJson.parseToJsonElement(chats[1].second).jsonObject["message"]!!.jsonPrimitive.content)
+        ui.onNodeWithTag("selected_image_preview").assertIsDisplayed()
+        ui.onNodeWithTag("selected_screen_context").assertExists()
     }
 
     @Test fun wholeScreenIconSendsWithoutAnEditor() {
+        show()
         ui.onNodeWithContentDescription("Send whole screen").performClick()
         ui.waitUntil(10000) { chats.size == 1 && !vm.working.value && vm.reply.value.isNotBlank() }
         ui.onNodeWithText("Preview crop").assertDoesNotExist()
         ui.onAllNodes(isDialog()).assertCountEquals(0)
         ui.onNodeWithTag("direct_selection_canvas").assertDoesNotExist()
+        ui.onNodeWithTag("selected_image_preview").assertIsDisplayed()
+    }
+
+    @Test fun microphoneStartsOnOpenAndResumesAfterImageAnswerWithoutHidingIt() {
+        show(autoListen = true)
+        ui.waitUntil(5000) { vm.state.value == ConvState.Listening }
+        ui.onNodeWithContentDescription("Send whole screen").performClick()
+        ui.waitUntil(15000) { chats.size == 1 && vm.reply.value == "A blue test image." && vm.state.value == ConvState.Listening }
+        ui.onNodeWithTag("selected_image_preview").assertIsDisplayed()
+        ui.onNodeWithText("A blue test image.").assertExists()
+        ui.onNodeWithText("Explain this image. Use image analysis tools if needed.").assertDoesNotExist()
     }
 }

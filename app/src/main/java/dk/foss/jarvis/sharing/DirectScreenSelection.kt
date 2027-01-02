@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,20 +43,33 @@ fun DirectScreenSelection(
     onCancel: () -> Unit,
     content: @Composable () -> Unit
 ) {
-    var submitted by remember(image, busy) { mutableStateOf(false) }
-    var highlight by remember(image, busy) { mutableStateOf<CropBounds?>(null) }
-    val ink = remember(image, busy) { mutableStateListOf<Offset>() }
-    var drawing by remember(image, busy) { mutableStateOf(false) }
-    val conversion = remember(image, busy) { Animatable(0f) }
+    var submitted by remember(image) { mutableStateOf(false) }
+    var highlight by remember(image) { mutableStateOf<CropBounds?>(null) }
+    val ink = remember(image) { mutableStateListOf<Offset>() }
+    var drawing by remember(image) { mutableStateOf(false) }
+    val conversion = remember(image) { Animatable(0f) }
+    var wasBusy by remember(image) { mutableStateOf(false) }
     val select by rememberUpdatedState(onSelection)
     val accent = MaterialTheme.colorScheme.primary
 
     // The ink stays freehand until release. Show its conversion before the automatic send.
-    LaunchedEffect(highlight, image, busy) {
+    LaunchedEffect(highlight, image) {
         val bounds = highlight ?: return@LaunchedEffect
         conversion.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
         withFrameNanos { }
         select(bounds)
+    }
+    LaunchedEffect(busy, image) {
+        if (busy) wasBusy = true
+        else if (wasBusy) {
+            // Retry only after a failed preparation. Do not clear the rectangle on busy=true.
+            wasBusy = false
+            submitted = false
+            highlight = null
+            ink.clear()
+            drawing = false
+            conversion.snapTo(0f)
+        }
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -140,22 +154,23 @@ fun DirectScreenSelection(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.80f)).padding(start = 16.dp),
+        Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically) {
-            Text("Draw to send a selection", Modifier.weight(1f), color = Color.White)
             IconButton(onClick = {
                 if (!busy && !submitted) {
                     submitted = true
                     onWholeScreen()
                 }
             }, enabled = !busy && !submitted,
-                modifier = Modifier.semantics { contentDescription = "Send whole screen" }) {
+                modifier = Modifier.background(Color.Black.copy(alpha = .55f), CircleShape)
+                    .semantics { contentDescription = "Send whole screen" }) {
                 Canvas(Modifier.size(22.dp, 16.dp)) {
                     drawRect(Color.White, style = Stroke(2.dp.toPx()))
                 }
             }
             IconButton(onClick = onCancel,
-                modifier = Modifier.semantics { contentDescription = "Close screen selection" }) {
+                modifier = Modifier.background(Color.Black.copy(alpha = .55f), CircleShape)
+                    .semantics { contentDescription = "Close screen selection" }) {
                 Canvas(Modifier.size(16.dp)) {
                     drawLine(Color.White, Offset.Zero, Offset(size.width, size.height), 2.dp.toPx())
                     drawLine(Color.White, Offset(size.width, 0f), Offset(0f, size.height), 2.dp.toPx())

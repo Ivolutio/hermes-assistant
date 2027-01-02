@@ -27,6 +27,8 @@ class AssistantOverlayUiTest {
             }
         }
         ui.onNodeWithText("Ask Hermes").assertIsDisplayed()
+        ui.onNodeWithText("Screen").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Capture screen").assertIsDisplayed()
         val bubble = ui.onNodeWithTag("assistant_bubble").getUnclippedBoundsInRoot()
         assertTrue("Idle bubble must stay compact", (bubble.bottom - bubble.top).value < 140f)
         ui.onNodeWithTag("assistant_response").assertDoesNotExist()

@@ -56,8 +56,12 @@ line follows your finger; no rectangle is shown while drawing. On release the in
 briefly transforms into the bounding rectangle of the whole stroke and sends it,
 with 12% context margin. A closed circle still produces a rectangle. The screen
 outline icon sends the entire image. There is no second crop/editor dialog.
-The response returns to the compact bubble; **Ask a follow-up**, the microphone
-and keyboard continue the same image conversation without resending the image.
+The selected rectangle stays highlighted behind the conversation, with the exact
+crop pinned above the answer. The window and bubble remain in place through the
+transition. Capture controls are icons; helper prompts are not shown.
+The microphone starts automatically on opening and listens again after each
+answer. The answer remains readable while listening. The microphone and keyboard
+continue the same image conversation without resending the image.
 Opening the assistant alone never uploads an image. Screenshots remain in app
 memory, not local conversation files.
 Android may withhold screen context for secure apps or assistant privacy settings;

@@ -113,7 +113,9 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun startListening() {
+    fun startListening() = startListening(preserveReply = false)
+
+    private fun startListening(preserveReply: Boolean) {
         if (startingListen || state.value == ConvState.Listening) return
         startingListen = true
         // A conversation auto-continues: after Hermes speaks it listens again.
@@ -128,7 +130,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                     state.value = ConvState.Idle
                     return@launch
                 }
-                beginTurn()
+                beginTurn(preserveReply)
                 state.value = ConvState.Listening
                 startRecognition()
             } finally { startingListen = false }
@@ -136,12 +138,15 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Typed requests share the same Hermes session and cancellation rules as speech. */
-    fun sendText(text: String) {
-        sendRequest(text, null)
+    fun sendText(text: String, autoListenAfterResponse: Boolean = false) {
+        sendRequest(text, null, autoListenAfterResponse = autoListenAfterResponse)
     }
 
     /** Explicitly shared image/text is kept in memory for this turn and its one safe recovery. */
-    fun shareContent(question: String, sharedText: String, imageDataUrl: String?, voice: Boolean) {
+    fun shareContent(
+        question: String, sharedText: String, imageDataUrl: String?, voice: Boolean,
+        displayQuestion: String? = null, autoListenAfterResponse: Boolean = false,
+    ) {
         stopAll()
         activeTurnJob = viewModelScope.launch {
             if (!ensureReady()) return@launch
@@ -151,11 +156,12 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
             if (voice) {
                 stagedShare = share.copy(text = if (question.isBlank()) sharedText else "$question\n\n$sharedText")
                 startListening()
-            } else sendRequest(question.ifBlank { if (imageDataUrl != null) "Explain this image." else "Help me with this shared content." }, share)
+            } else sendRequest(question.ifBlank { if (imageDataUrl != null) "Explain this image." else "Help me with this shared content." },
+                share, displayQuestion, autoListenAfterResponse)
         }
     }
 
-    private fun sendRequest(text: String, share: SharedTurn?) {
+    private fun sendRequest(text: String, share: SharedTurn?, displayText: String? = null, autoListenAfterResponse: Boolean = false) {
         val message = text.trim()
         if (message.isEmpty()) return
         stopAll()
@@ -166,16 +172,15 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
                 error.value = "Configure Hermes in Settings first."
                 return@launch
             }
-            // A typed reply should not unexpectedly reopen the microphone.
-            continuous = false
+            continuous = autoListenAfterResponse
             beginTurn()
-            transcript.value = message
+            transcript.value = displayText ?: message
             think(message)
         }
     }
 
     /** Start a fresh turn: invalidate in-flight callbacks and clear pipeline state. */
-    private fun beginTurn() {
+    private fun beginTurn(preserveReply: Boolean = false) {
         turn++
         sessionRecovery = AssistantSessionRecovery()
         turnImageDataUrl = null
@@ -198,7 +203,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
         pendingText.value = ""
         spokenCount = 0
         transcript.value = ""
-        reply.value = ""
+        if (!preserveReply) reply.value = ""
         error.value = null
         hint.value = null
     }
@@ -258,6 +263,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun think(inputText: String) {
         val myTurn = turn
+        reply.value = ""
         hint.value = null
         state.value = ConvState.Thinking
         working.value = true
@@ -589,7 +595,7 @@ class ConversationViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun finishTurn() {
-        if (continuous) startListening() else goIdle()
+        if (continuous) startListening(preserveReply = true) else goIdle()
     }
 
     /**

@@ -1,4 +1,4 @@
-param([string]$Version = '0.6.1-freehand')
+param([string]$Version = '0.6.2-selection-context')
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {

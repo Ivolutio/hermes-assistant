@@ -6,6 +6,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +24,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -41,12 +45,15 @@ import android.content.Intent
 import android.provider.Settings
 import kotlinx.coroutines.launch
 
+private data class PinnedSelection(val screen: android.graphics.Bitmap, val bounds: CropBounds, val preview: android.graphics.Bitmap)
+
 /** Transient assistant window; the launcher remains the configuration entry point. */
 @Composable
 fun ConversationScreen(
     vm: ConversationViewModel, onExit: () -> Unit, invocationKey: Int = 0,
     screenCaptureResult: Boolean = false, onCaptureScreen: () -> Boolean = { false },
     onSelectionModeChanged: (Boolean) -> Unit = {},
+    autoListen: Boolean = true,
 ) {
     val state by vm.state
     val transcript by vm.transcript
@@ -57,6 +64,7 @@ fun ConversationScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val context = LocalContext.current
     var selection by remember { mutableStateOf<SharedContent?>(null) }
+    var pinnedSelection by remember { mutableStateOf<PinnedSelection?>(null) }
     var textWorkspace by remember { mutableStateOf<SharedContent?>(null) }
     var pendingVoice by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showScreenHelp by remember { mutableStateOf(false) }
@@ -68,7 +76,8 @@ fun ConversationScreen(
     val capturedContent by AssistantContentStore.content.collectAsState()
     val captureStatus by AssistantContentStore.status.collectAsState()
     val scope = rememberCoroutineScope()
-    SideEffect { onSelectionModeChanged(selection?.image != null) }
+    val screenVisible = selection?.image != null || pinnedSelection != null
+    SideEffect { onSelectionModeChanged(screenVisible) }
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) scope.launch {
             try {
@@ -91,7 +100,6 @@ fun ConversationScreen(
         showScreenHelp = false
         vm.hint.value = null
         if (content.image != null) {
-            if (selection?.image !== content.image) vm.stopAll()
             selection = content
         } else textWorkspace = content
     }
@@ -117,15 +125,18 @@ fun ConversationScreen(
         vm.hint.value = "Sending selection…"
         submitJob = scope.launch {
             try {
-                val image = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    val crop = bounds?.let { android.graphics.Bitmap.createBitmap(source, it.left, it.top, it.width, it.height) } ?: source
-                    try { imageDataUrl(crop) } finally { if (crop !== source) crop.recycle() }
+                val rectangle = bounds ?: CropBounds(0, 0, source.width, source.height)
+                val prepared = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val crop = android.graphics.Bitmap.createBitmap(source, rectangle.left, rectangle.top, rectangle.width, rectangle.height)
+                    imageDataUrl(crop) to crop
                 }
                 if (AssistantContentStore.token != owner) return@launch
+                pinnedSelection = PinnedSelection(source, rectangle, prepared.second)
                 selection = null
                 AssistantContentStore.clear(owner)
                 hasImageContext = true
-                vm.shareContent("Explain this image. Use image analysis tools if needed.", draft.text, image, false)
+                vm.shareContent("Explain this image. Use image analysis tools if needed.", draft.text, prepared.first, false,
+                    displayQuestion = "", autoListenAfterResponse = autoListen)
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (_: Exception) {
                 if (AssistantContentStore.token == owner) {
@@ -139,6 +150,7 @@ fun ConversationScreen(
         submitJob?.cancel()
         preparingImage = false
         selection = null
+        pinnedSelection = null
         textWorkspace = null
         showScreenHelp = false
         waitingForScreen = false
@@ -152,8 +164,9 @@ fun ConversationScreen(
                 vm.hint.value = "Capturing screen…"
             }
             screenCaptureResult -> showScreenHelp = true
-            else -> requestVoice()
+            else -> Unit
         }
+        if (autoListen) requestVoice()
     }
     LaunchedEffect(capturedContent, captureStatus) {
         val content = AssistantContentStore.current()
@@ -175,8 +188,9 @@ fun ConversationScreen(
             state = state, transcript = transcript, reply = reply,
             error = error, hint = hint, toolLabel = toolLabel,
             followUp = hasImageContext,
+            selectedPreview = pinnedSelection?.preview,
             onMic = { if (state == ConvState.Idle) requestVoice() else vm.onMicTap() },
-            onStop = vm::stopAll, onSend = vm::sendText, onExit = onExit,
+            onStop = vm::stopAll, onSend = { vm.sendText(it, autoListenAfterResponse = autoListen) }, onExit = onExit,
             onScreen = {
                 vm.stopAll()
                 val content = AssistantContentStore.current()
@@ -184,18 +198,22 @@ fun ConversationScreen(
             },
         )
     }
-    val image = selection?.image
-    if (image != null) key(image, selectionAttempt) {
-        DirectScreenSelection(image = image, busy = preparingImage,
-            onSelection = { sendSelection(it) }, onWholeScreen = { sendSelection(null) },
-            onCancel = {
-                submitJob?.cancel()
-                selection = null
-                preparingImage = false
-                AssistantContentStore.clear()
-                vm.hint.value = null
-            }, content = bubble)
-    } else bubble()
+    // Keep one bubble composition and one window size through drawing, sending and follow-up.
+    Box(Modifier.fillMaxWidth().then(if (screenVisible) Modifier.fillMaxHeight() else Modifier.wrapContentHeight()).testTag("assistant_surface")) {
+        val image = selection?.image
+        if (image != null) key(image, selectionAttempt) {
+            DirectScreenSelection(image = image, busy = preparingImage,
+                onSelection = { sendSelection(it) }, onWholeScreen = { sendSelection(null) },
+                onCancel = {
+                    submitJob?.cancel()
+                    selection = null
+                    preparingImage = false
+                    AssistantContentStore.clear()
+                    vm.hint.value = null
+                }, content = {})
+        } else pinnedSelection?.let { PinnedScreenSelection(it.screen, it.bounds) }
+        Box(Modifier.align(Alignment.BottomCenter)) { bubble() }
+    }
     if (showScreenHelp) AlertDialog(
         onDismissRequest = { showScreenHelp = false },
         title = { Text("Screen image unavailable") },
@@ -218,7 +236,7 @@ fun ConversationScreen(
             textWorkspace = null
             AssistantContentStore.clear()
             if (voice) requestVoice { vm.shareContent(question, text, image, true) }
-            else vm.shareContent(question, text, image, false)
+            else vm.shareContent(question, text, image, false, autoListenAfterResponse = autoListen)
         }
     }
 }
@@ -238,6 +256,7 @@ fun AssistantBubble(
     onExit: () -> Unit,
     onScreen: () -> Unit = {},
     followUp: Boolean = false,
+    selectedPreview: android.graphics.Bitmap? = null,
 ) {
     var typing by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf("") }
@@ -277,6 +296,11 @@ fun AssistantBubble(
                 .testTag("assistant_bubble"),
         ) {
             Column(Modifier.wrapContentHeight(unbounded = true)) {
+                selectedPreview?.let { image ->
+                    Image(image.asImageBitmap(), "Selected image",
+                        Modifier.fillMaxWidth().height(116.dp).padding(horizontal = 18.dp, vertical = 10.dp)
+                            .clip(RoundedCornerShape(12.dp)).testTag("selected_image_preview"), contentScale = ContentScale.Fit)
+                }
                 if (hasContent) {
                     Column(
                         Modifier.fillMaxWidth().heightIn(max = screenHeight * .38f)
@@ -330,7 +354,9 @@ fun AssistantBubble(
                             }, style = MaterialTheme.typography.titleLarge)
                         }
                     }
-                    if (!typing) TextButton(onClick = onScreen, modifier = Modifier.testTag("share_screen")) { Text("Screen") }
+                    if (!typing) IconButton(onClick = onScreen, modifier = Modifier.testTag("share_screen")) {
+                        Icon(painterResource(R.drawable.ic_assistant_screen), "Capture screen", tint = Color(0xFFB7BAC2))
+                    }
                     FilledIconButton(
                         onClick = {
                             if (typing) send()

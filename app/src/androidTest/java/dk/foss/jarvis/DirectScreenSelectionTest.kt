@@ -6,12 +6,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import dk.foss.jarvis.sharing.CropBounds
 import dk.foss.jarvis.sharing.DirectScreenSelection
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -65,5 +68,34 @@ class DirectScreenSelectionTest {
         ui.runOnIdle { busy.value = false }
         button.performClick()
         ui.runOnIdle { assertEquals(2, whole) }
+    }
+
+    @Test fun inkFollowsTheFingerAndOnlyBecomesARectangleAfterRelease() {
+        show()
+        ui.mainClock.autoAdvance = false
+        val canvas = ui.onNodeWithTag("direct_selection_canvas")
+        canvas.performTouchInput {
+            down(Offset(width * .25f, height * .5f))
+            moveTo(Offset(width * .5f, height * .25f))
+            moveTo(Offset(width * .75f, height * .5f))
+            moveTo(Offset(width * .5f, height * .75f))
+        }
+        ui.mainClock.advanceTimeByFrame()
+        canvas.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Drawing freehand"))
+        // This is on the drawn diagonal, inside the bounding box rather than on a rectangle edge.
+        val pixels = canvas.captureToImage().toPixelMap()
+        val inkPixel = pixels[(pixels.width * .375f).toInt(), (pixels.height * .375f).toInt()]
+        assertTrue("The freehand ink must be visible while the finger is down", inkPixel.red + inkPixel.green + inkPixel.blue > .6f)
+        ui.runOnIdle { assertEquals(0, selections.size) }
+        canvas.performTouchInput {
+            moveTo(Offset(width * .25f, height * .5f))
+            up()
+        }
+        ui.mainClock.advanceTimeByFrame()
+        canvas.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Converting to rectangle"))
+        ui.runOnIdle { assertEquals(0, selections.size) }
+        ui.mainClock.advanceTimeBy(400)
+        ui.waitUntil(3000) { selections.size == 1 }
+        ui.onAllNodes(isDialog()).assertCountEquals(0)
     }
 }

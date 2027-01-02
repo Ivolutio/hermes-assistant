@@ -60,7 +60,8 @@ phone bound to that exact session. App opening revalidates the package against
 the phone's fresh launcher catalog immediately before execution.
 
 The assistant directly supports drawing over its screen image. Any stroke becomes
-its bounding rectangle plus 12% context margin and is sent once on finger release.
+visible freehand ink while the finger is down. On release it briefly converts to
+its bounding rectangle plus 12% context margin and is sent once automatically.
 The whole-screen icon is an explicit send action too. Tiny taps and opening the
 assistant do not send images. There is no additional crop/confirmation dialog;
 the compact answer bubble supports typed/spoken follow-up in the same session.

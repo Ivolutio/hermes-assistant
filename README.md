@@ -51,8 +51,9 @@ are never automatically replayed.
 
 ## Discuss screen content
 
-The assistant opens a drawing surface over the screen image. Draw around anything:
-lifting your finger immediately sends the bounding rectangle of the whole stroke,
+The assistant opens a drawing surface over the screen image. A visible freehand
+line follows your finger; no rectangle is shown while drawing. On release the ink
+briefly transforms into the bounding rectangle of the whole stroke and sends it,
 with 12% context margin. A closed circle still produces a rectangle. The screen
 outline icon sends the entire image. There is no second crop/editor dialog.
 The response returns to the compact bubble; **Ask a follow-up**, the microphone
